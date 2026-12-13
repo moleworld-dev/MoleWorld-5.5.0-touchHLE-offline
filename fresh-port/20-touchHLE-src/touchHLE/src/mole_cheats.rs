@@ -8778,7 +8778,10 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
             && matches!(sel, "touchBegan:" | "touchMove:" | "touchEnd:" | "beginToEdit:"))
         // [2026-11-07 第十九轮 R19-E-3] 小游戏期间 iOS 边缘系统手势延迟(见 mini_game_edge_gestures)。
         || (class == "MiniGameManager"
-            && matches!(sel, "startMiniGame:playType:callbackTarget:select:" | "endMiniGame"))
+            && matches!(
+                sel,
+                "startMiniGame:playType:callbackTarget:select:" | "endMiniGame" | "onGetDivineDataListFailed"
+            ))
         // [扫描修 2026-09-15] 集成:新模块各自的粗筛(各模块保证只做字符串比较,足够廉价)。
         || crate::mole_dev::wants(class, sel)
         || crate::mole_items::wants(class, sel)
@@ -10756,17 +10759,28 @@ fn mini_game_edge_gestures(starting: bool) {
         );
     }
     #[cfg(not(target_os = "ios"))]
-    let _ = starting;
+    log!("[小游戏] {}", if starting { "进场" } else { "退场" });
 }
 
 pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     if class == "MiniGameManager" {
         if sel == "startMiniGame:playType:callbackTarget:select:" {
             mini_game_edge_gestures(true);
-        } else if sel == "endMiniGame" {
+        } else if sel == "endMiniGame" || sel == "onGetDivineDataListFailed" {
+            // [2026-12-13 第十九轮补查 R19N-5] 占卜屋取奖池超时(-[MiniGameManager onGetDivineDataListFailed]@0xf49bc)自己恢复
+            // 村庄状态、不经过 endMiniGame,这里一并收尾。
             mini_game_edge_gestures(false);
         }
         // MiniGameManager 的其它钩子在下面照常处理。
+    }
+    // [2026-12-13 第十九轮补查 R19N-5] 占卜屋不联网进不去的分支:-[MiniGameManager enterMiniGame:stage:] 在 0xf44ae 调
+    // [GameManager setIsInteractEnabled:] 恢复村庄后直接返回(返回地址 0xf44b2),同样不经过 endMiniGame。
+    if class == "GameManager"
+        && sel == "setIsInteractEnabled:"
+        && MINI_GAME_ACTIVE.load(O)
+        && env.cpu.regs()[14] & !1u32 == 0xf44b2
+    {
+        mini_game_edge_gestures(false);
     }
     if (class == "Porter" || class == "NewScenePorter")
         && (sel == "touchBegan:" || sel == "touchMove:" || sel == "touchEnd:")
