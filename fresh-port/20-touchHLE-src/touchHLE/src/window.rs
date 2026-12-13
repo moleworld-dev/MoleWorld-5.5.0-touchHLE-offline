@@ -2297,7 +2297,10 @@ impl Window {
                 self.event_queue.push_back(Event::TouchesMove(slop_prefix));
                 self.event_queue.push_back(main);
             } else {
-                coalesce_queued_touch_move(&mut self.event_queue);
+                // [2026-12-13 第十九轮补查 R19X-MG-1] 小游戏里不合并(见 mole_cheats::MINI_GAME_ACTIVE)。
+                if !crate::mole_cheats::MINI_GAME_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                    coalesce_queued_touch_move(&mut self.event_queue);
+                }
             }
         }
 

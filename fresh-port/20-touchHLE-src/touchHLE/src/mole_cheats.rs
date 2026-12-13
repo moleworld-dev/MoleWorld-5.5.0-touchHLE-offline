@@ -10695,7 +10695,13 @@ fn porter_touch_end(env: &mut Environment, slots: &PorterSlots) {
 /// 两次。-[MiniGameManager startMiniGame:playType:callbackTarget:select:]@0xf3e34 进场时设 "2"(SDL 的
 /// preferredScreenEdgesDeferringSystemGestures 返回 UIRectEdgeAll;代价是这期间主屏指示条常亮,SDL 让两者互斥),所有小游戏的
 /// 统一出口 -[MiniGameManager endMiniGame]@0xf4730 改回 "1"。只设 SDL 提示、不发宿主消息;其它平台空操作。
+/// [2026-12-13 第十九轮补查 R19X-MG-1] 小游戏进行中(startMiniGame… 到 endMiniGame 之间)。window.rs 据此不合并排队的移动:
+/// 切水果 -[TouchTrailLayer ccTouchMoved:…]@0x143e20 按下发的采样点逐个判定,eed036b 的按帧合并在 iOS 和掉帧机型上让判定点
+/// 只剩帧率那么多,快划更容易漏切。小游戏里恢复成合并之前(1.0.1)的逐条下发。
+pub static MINI_GAME_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 fn mini_game_edge_gestures(starting: bool) {
+    MINI_GAME_ACTIVE.store(starting, O);
     #[cfg(target_os = "ios")]
     {
         sdl2::hint::set("SDL_IOS_HIDE_HOME_INDICATOR", if starting { "2" } else { "1" });
