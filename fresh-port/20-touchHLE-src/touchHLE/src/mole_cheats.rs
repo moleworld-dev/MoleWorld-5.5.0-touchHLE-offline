@@ -10695,6 +10695,43 @@ fn porter_touch_end(env: &mut Environment, slots: &PorterSlots) {
 /// 两次。-[MiniGameManager startMiniGame:playType:callbackTarget:select:]@0xf3e34 进场时设 "2"(SDL 的
 /// preferredScreenEdgesDeferringSystemGestures 返回 UIRectEdgeAll;代价是这期间主屏指示条常亮,SDL 让两者互斥),所有小游戏的
 /// 统一出口 -[MiniGameManager endMiniGame]@0xf4730 改回 "1"。只设 SDL 提示、不发宿主消息;其它平台空操作。
+/// [2026-12-13 第十九轮补查 R19X-MAP-1] 长屏上小岛(扩地少、可视区宽 1590)拖地图只能停在两个位置、来回跳 80 点。
+/// 原版 -[InGameLayer zoom:touch2:]@0x240640 把最小缩放定为 max(winW/可视区宽, winH/可视区高)(0x2406ee / 0x2406f6 两个
+/// vdiv,可视区取 -curVisibleArea@0x240308),保证缩放后的可视区不比屏幕小;但进岛的初始缩放固定 1.0,没经过这条下限。
+/// iPad 宽 1024 < 1590 没事;手机宽 1670 时 1.0 × 1590 < 屏宽,-[InGameLayer checkBounding]@0x240434 的左右界反了,
+/// 位置每次都被夹到两端之一。这里只把原版自己的缩放下限提前到进岛后应用:当前缩放低于下限就 setScale: 到下限,再让原版
+/// checkBounding 夹位置。4:3 和 iPad 上下限 ≤ 1,不触发。在岛存档节拍里调用(宿主自排的选择子,栈上没有游戏方法体,可以发消息)。
+fn island_apply_min_zoom(env: &mut Environment) {
+    let Some(mgr) = peek_u32(env, 0xb40be0).filter(|&p| p != 0) else {
+        return;
+    };
+    let Some(layer_bits) = peek_ivar(env, mgr, 0xb06008).filter(|&p| p != 0) else {
+        return;
+    };
+    let layer: id = Ptr::from_bits(layer_bits);
+    let s_area = env.objc.register_host_selector("curVisibleArea".to_string(), &mut env.mem);
+    let s_scale = env.objc.register_host_selector("scale".to_string(), &mut env.mem);
+    let area: CGRect = msg_send(env, (layer, s_area));
+    let (aw, ah) = (area.size.width, area.size.height);
+    if !(aw > 1.0 && ah > 1.0) {
+        return;
+    }
+    let win_w = UI43_W + 2.0 * ui43_offset_x(env);
+    let min = (win_w / aw).max(768.0 / ah);
+    let cur: f32 = msg_send(env, (layer, s_scale));
+    if !(min > 1.0 && cur + 0.001 < min && min < 4.0) {
+        return;
+    }
+    let s_set = env.objc.register_host_selector("setScale:".to_string(), &mut env.mem);
+    let s_check = env.objc.register_host_selector("checkBounding".to_string(), &mut env.mem);
+    let _: () = msg_send(env, (layer, s_set, min));
+    let _: () = msg_send(env, (layer, s_check));
+    log!(
+        "[MOLECHEAT] island: 可视区 {:.0}×{:.0} 比屏幕 {:.0}×768 小,按原版缩放下限把地图缩放 {:.3} → {:.3}",
+        aw, ah, win_w, cur, min
+    );
+}
+
 /// [2026-12-13 第十九轮补查 R19X-MG-1] 小游戏进行中(startMiniGame… 到 endMiniGame 之间)。window.rs 据此不合并排队的移动:
 /// 切水果 -[TouchTrailLayer ccTouchMoved:…]@0x143e20 按下发的采样点逐个判定,eed036b 的按帧合并在 iOS 和掉帧机型上让判定点
 /// 只剩帧率那么多,快划更容易漏切。小游戏里恢复成合并之前(1.0.1)的逐条下发。
@@ -12543,6 +12580,9 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             //   而 finish 会对正打开的 ApartmentView 发 detech(卸载面板 + 回调),在 setter 钩子里触发它等于
             //   在 onButtonCallSelected: 方法体中段把 self 拆了,后面还要读 self->itemmoney,窗口危险且可能重入。
             island_resend_quest4_action(env);
+            if ON_ISLAND.load(O) && !ISLAND_EXITING.load(O) && !ISLAND_LOADING.load(O) {
+                island_apply_min_zoom(env);
+            }
             if ON_ISLAND.load(O) && ISLAND_DIRTY.load(O) {
                 // [2026-09-24 第四轮 K3 I6-5] 上一轮有岛档写盘失败时,退避期(10 秒)过了才重试。
                 let due = ISLAND_LAST_FLUSH
