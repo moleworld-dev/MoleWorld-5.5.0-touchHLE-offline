@@ -671,6 +671,12 @@ fn handle_touches_up(env: &mut Environment, mut map: HashMap<FingerId, Coords>) 
         let _: () = msg![env; view touchesEnded:touches withEvent:event];
     }
 
+    // [2026-12-13 第十九轮补查 R19B-MAP-2] 最后一根手指抬起:图身拖动的抓取偏移若还没收尾(另一指点 ✓ 完成摆放、两指同帧抬起、
+    // 拖动中交互被关,原版都不派发 -[Porter touchEnd:]),在这里复位。摆放器自己的 touchEnd: 钩子在上面的派发里先收尾过就是空操作。
+    if env.framework_state.uikit.ui_touch.current_touches.is_empty() {
+        crate::mole_cheats::porter_grab_restore(env, "最后一根手指抬起");
+    }
+
     release(env, pool);
 }
 
@@ -1357,7 +1363,7 @@ fn reset_friends_village_after_cancel(env: &mut Environment, layer: id) {
 /// 不存在就不调 +instance,免得凭空建一个。调用方已确认没有别的手指还按着;在运行循环处理事件时调用,可以发消息。
 fn reset_porters_after_cancel(env: &mut Environment) {
     // [2026-11-07 第十九轮 R19-D-4] 按图身起拖用的是抓取偏移(putRef 可能在占地范围外),收尾时复位到占地中心。
-    crate::mole_cheats::porter_grab_restore(env);
+    crate::mole_cheats::porter_grab_restore(env, "触摸被取消");
     for (static_slot, menu_class) in [(0xb40968u32, "EditMenuLayer"), (0xb40c04u32, "NewSceneEditMenuLayer")] {
         let porter_bits: GuestUSize = env.mem.read(ConstPtr::<GuestUSize>::from_bits(static_slot));
         if porter_bits == 0 {

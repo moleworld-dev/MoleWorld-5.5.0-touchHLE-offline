@@ -2352,6 +2352,42 @@ fn node_or_singleton(env: &mut Environment, class_name: &str) -> id {
     nil
 }
 
+/// [2026-12-13 第十九轮补查] 见 run_text_command 的 dev porter。底座格行列与精灵位置要发消息取,命令台在事件上下文里,可以发。
+fn porter_dump(env: &mut Environment) -> String {
+    let rows = crate::mole_cheats::porter_debug_raw(env);
+    if rows.is_empty() {
+        return "没有摆放器单例".to_string();
+    }
+    let line_sel = sel(env, "line");
+    let col_sel = sel(env, "column");
+    let pos_sel = sel(env, "position");
+    let mut parts = Vec::new();
+    for (name, porter, [state, prev, rx, ry], size, base, sprite, grab) in rows {
+        let (w, h) = (size.width, size.height);
+        let tile = if base != 0 {
+            let t: id = crate::mem::Ptr::from_bits(base);
+            let l: i32 = msg_send(env, (t, line_sel));
+            let c: i32 = msg_send(env, (t, col_sel));
+            format!("行{} 列{}", l, c)
+        } else {
+            "无".to_string()
+        };
+        let spr = if sprite != 0 {
+            let sp: id = crate::mem::Ptr::from_bits(sprite);
+            let p: crate::frameworks::core_graphics::CGPoint = msg_send(env, (sp, pos_sel));
+            let (x, y) = (p.x, p.y);
+            format!("({:.0},{:.0})", x, y)
+        } else {
+            "无".to_string()
+        };
+        parts.push(format!(
+            "{} {:#x} state={} prev={} putRef=({},{}) size=({:.0},{:.0}) 底座格={} 精灵={} 抓取记录={}",
+            name, porter, state, prev, rx, ry, w, h, tile, spr, grab
+        ));
+    }
+    parts.join(" | ")
+}
+
 /// [2026-11-07] 类的单例(按给定的类方法取)。
 fn node_or_singleton_via(env: &mut Environment, class_name: &str, accessor: &str) -> id {
     let class = env.objc.get_known_class(class_name, &mut env.mem);
@@ -2606,6 +2642,7 @@ fn parse_command_number<T: std::str::FromStr>(raw: &str, what: &str) -> Result<T
 ///   dev fps | dev grid | dev center | dev speed <倍率> → toggle_fps / toggle_map_grid / camera_center / set_time_scale
 ///   dev trace | dev unlock | dev store | dev weather <类型> → toggle_trace / unlock_interaction / open_building_store / weather
 ///   dev objs                                           → 对象表计数(ObjC::object_count,衡量触摸事件对象泄漏)
+///   dev porter                                         → 两个摆放器的状态(state/putRef/底座格/物件精灵位置/抓取记录)
 ///   quest main|time|vip|island <任务号>                → quest_jump
 ///   story <段号>                                       → story_play
 ///   time <分钟>                                        → apply_time_minutes
@@ -2643,11 +2680,13 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
             ["store"] => open_building_store(env),
             // [2026-11-07 第十九轮] 对象表计数(衡量触摸事件对象泄漏,见 ObjC::object_count)。
             ["objs"] => Ok(format!("对象表 {} 个", env.objc.object_count())),
+            // [2026-12-13 第十九轮补查] 摆放器状态(判断物件落在哪一格、抓取偏移有没有复位;编辑菜单的坐标在自动挪位后不可靠)。
+            ["porter"] => Ok(porter_dump(env)),
             ["weather", k] => {
                 let kind: i64 = parse_command_number(k, "天气类型")?;
                 weather(env, kind)
             }
-            _ => Err("用法:dev fps | dev grid | dev center | dev tree | dev speed <0.25..4> | dev trace | dev unlock | dev store | dev objs | dev weather <类型>"
+            _ => Err("用法:dev fps | dev grid | dev center | dev tree | dev speed <0.25..4> | dev trace | dev unlock | dev store | dev objs | dev porter | dev weather <类型>"
                 .to_string()),
         },
         "quest" => match args.as_slice() {

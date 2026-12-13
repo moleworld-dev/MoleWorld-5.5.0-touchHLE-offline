@@ -8774,7 +8774,8 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         //   照 moleIslandFlushNow 再放一道,与 intercept 里不绑类的 `sel == "moleIslandTimeTravelNotice"` 臂对应)。
         || sel == "moleIslandTimeTravelNotice"
         // [2026-10-08 第十二轮] 摆放时按住图身也能拖(见 porter_body_drag);Porter 不进 CLASSES,只放这两个选择子。
-        || (matches!(class, "Porter" | "NewScenePorter") && matches!(sel, "touchBegan:" | "touchMove:" | "touchEnd:"))
+        || (matches!(class, "Porter" | "NewScenePorter")
+            && matches!(sel, "touchBegan:" | "touchMove:" | "touchEnd:" | "beginToEdit:"))
         // [2026-11-07 第十九轮 R19-E-3] 小游戏期间 iOS 边缘系统手势延迟(见 mini_game_edge_gestures)。
         || (class == "MiniGameManager"
             && matches!(sel, "startMiniGame:playType:callbackTarget:select:" | "endMiniGame"))
@@ -10580,20 +10581,79 @@ fn porter_grab_put_ref(env: &mut Environment, porter: u32, down_pt: CGPoint, slo
 
 /// [2026-11-07 第十九轮 R19-D-4] 抓取偏移收尾:把 putRef 复位到占地中心(原版 setPutRefToCenter),免得范围外的 putRef 留到
 /// 下一次 attachObjectWithHouseLevel:data:(0x29f1a)/岛上 attachObject:(0x26c23c)或放大时 moveToBaseTile:(0x2fe4a/0x270e08)
-/// 的 moveTo:(屏幕中心),让下一件物件按抓取偏移错位。touchEnd: 前置钩子与取消复位(ui_touch::reset_porters_after_cancel)调用。
-/// 原版 touchEnd: 在移动过时直接 state=1,不读 putRef,提前复位没有副作用。可以发消息的上下文(事件分派)。
-pub fn porter_grab_restore(env: &mut Environment) {
+/// 的 moveTo:(屏幕中心),让下一件物件按抓取偏移错位。原版 touchEnd: 在移动过时直接 state=1,不读 putRef,提前复位没有副作用。
+/// [2026-12-13 第十九轮补查 R19B-MAP-2] 调用点:touchEnd: 前置钩子、取消复位(ui_touch::reset_porters_after_cancel)、
+/// 最后一根手指抬起(ui_touch::handle_touches_up)、新物件进入摆放前(attachObjectWithHouseLevel:data: / attachObject: /
+/// beginToEdit: 前置钩子)。以前只靠前两处,另一指点 ✓ 完成摆放、两指同帧抬起、拖动中被弹框关掉交互时,原版不派发 touchEnd:,
+/// 抓取偏移留到下一件物件上。
+/// 以前给记下的摆放器发 setPutRefToCenter:岛上摆放器在回主村时被 +[NewScenePorter purgeSharedInstance]@0x26ae00 释放,
+/// 记录成了野指针,之后的复位会向已释放的对象发消息。现在只认仍是当前单例(Porter 0xb40968 / NewScenePorter 0xb40c04)的
+/// 摆放器,并照原版算法直接写内存,不发消息,绘制帧里调用也安全。
+pub fn porter_grab_restore(env: &mut Environment, why: &str) {
     let porter = PORTER_GRAB.swap(0, O);
     if porter == 0 {
         return;
     }
-    let regs = *env.cpu.regs();
-    let s = env
-        .objc
-        .register_host_selector("setPutRefToCenter".to_string(), &mut env.mem);
-    let recv: id = Ptr::from_bits(porter);
-    let _: () = msg_send(env, (recv, s));
-    env.cpu.regs_mut()[0..4].copy_from_slice(&regs[0..4]);
+    static N_LOG: AtomicU32 = AtomicU32::new(0);
+    if N_LOG.fetch_add(1, O) < 30 {
+        log!("[摆放] 抓取偏移收尾({}):putRef 复位到占地中心", why);
+    }
+    let slots = if peek_u32(env, 0xb40968) == Some(porter) {
+        &PORTER_SLOTS
+    } else if peek_u32(env, 0xb40c04) == Some(porter) {
+        &NEW_SCENE_PORTER_SLOTS
+    } else {
+        static N: AtomicU32 = AtomicU32::new(0);
+        if N.fetch_add(1, O) < 5 {
+            log!("[摆放] 抓取偏移收尾:摆放器 {:#x} 已不是当前单例(岛上摆放器已释放),只清记录", porter);
+        }
+        return;
+    };
+    porter_put_ref_to_center(env, porter, slots);
+}
+
+/// [2026-12-13 第十九轮补查] 诊断(无头命令 `dev porter`):两个摆放器单例的当前状态,只读内存。
+/// 每项:(类名, 摆放器指针, [state, prevTouchType, putRefX, putRefY], size, 底座格指针, 物件精灵指针, 是否留有抓取记录)。
+pub fn porter_debug_raw(env: &Environment) -> Vec<(&'static str, u32, [i32; 4], CGSize, u32, u32, bool)> {
+    let grab = PORTER_GRAB.load(O);
+    let mut out = Vec::new();
+    for (name, slot, slots) in [
+        ("Porter", 0xb40968u32, &PORTER_SLOTS),
+        ("NewScenePorter", 0xb40c04u32, &NEW_SCENE_PORTER_SLOTS),
+    ] {
+        let Some(porter) = peek_u32(env, slot).filter(|&p| p != 0) else {
+            continue;
+        };
+        let iv = |slot: u32| peek_ivar(env, porter, slot).map(|v| v as i32).unwrap_or(-1);
+        let size = peek_u32(env, slots.size)
+            .map(|off| env.mem.read(ConstPtr::<CGSize>::from_bits(porter + off)))
+            .unwrap_or(CGSize { width: 0.0, height: 0.0 });
+        out.push((
+            name,
+            porter,
+            [iv(slots.state), iv(slots.prev_touch_type), iv(slots.put_ref_x), iv(slots.put_ref_y)],
+            size,
+            peek_ivar(env, porter, slots.base_tile).unwrap_or(0),
+            peek_ivar(env, porter, slots.obj_sprite).unwrap_or(0),
+            grab == porter,
+        ));
+    }
+    out
+}
+
+/// [2026-12-13 第十九轮补查] 照 -[Porter setPutRefToCenter]@0x2f6a4 / -[NewScenePorter setPutRefToCenter]@0x270820:
+/// putRefX = (int)(size.width × 0.5)、putRefY = (int)(size.height × 0.5)(vcvt.s32.f32 向零截断)。
+fn porter_put_ref_to_center(env: &mut Environment, porter: u32, slots: &PorterSlots) {
+    let (Some(size_off), Some(rx_off), Some(ry_off)) = (
+        peek_u32(env, slots.size),
+        peek_u32(env, slots.put_ref_x),
+        peek_u32(env, slots.put_ref_y),
+    ) else {
+        return;
+    };
+    let size: CGSize = env.mem.read(ConstPtr::<CGSize>::from_bits(porter + size_off));
+    env.mem.write(MutPtr::<i32>::from_bits(porter + rx_off), (size.width * 0.5) as i32);
+    env.mem.write(MutPtr::<i32>::from_bits(porter + ry_off), (size.height * 0.5) as i32);
 }
 
 /// [2026-11-07 第十九轮] -[Porter touchEnd:]@0x30cc0 / -[NewScenePorter touchEnd:]@0x271728 前置钩子(同一分派点)。
@@ -10605,7 +10665,7 @@ pub fn porter_grab_restore(env: &mut Environment) {
 ///     拇指搭在屏幕边上、另一指拖好建筑抬起后再松开拇指,原版 iPad 上搭着的手指几乎总有亚点级移动(prevTouchType=1),
 ///     我们按手指的起拖阈值把它吞成 0 位移,它的抬起就成了一次单击,建筑瞬移到拇指下。这是阈值放大的偏差,不改原版逻辑。
 fn porter_touch_end(env: &mut Environment, slots: &PorterSlots) {
-    porter_grab_restore(env);
+    porter_grab_restore(env, "摆放器收到抬起");
     let regs = *env.cpu.regs();
     let porter = regs[0];
     if let Some(finger) = crate::frameworks::uikit::ui_touch::dispatch_single_finger() {
@@ -10677,6 +10737,13 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             }
         }
         return false;
+    }
+    // [2026-12-13 第十九轮补查 R19B-MAP-2] 新物件进入摆放(仓库/商店取出、编辑模式拿起)前,抓取偏移一定复位,
+    // 见 [porter_grab_restore]。只写内存、不发消息。
+    if (class == "Porter" && (sel == "attachObjectWithHouseLevel:data:" || sel == "beginToEdit:"))
+        || (class == "NewScenePorter" && (sel == "attachObject:" || sel == "beginToEdit:"))
+    {
+        porter_grab_restore(env, "新物件进入摆放前");
     }
     if sel == "attachObjectWithHouseLevel:data:" {
         if class == "Porter" {
