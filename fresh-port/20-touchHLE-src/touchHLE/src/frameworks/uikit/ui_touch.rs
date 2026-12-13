@@ -1016,6 +1016,14 @@ const WHEEL_PINCH_BLOCKERS: &[&str] = &[
     "MusicHallLayer",
     "JunkShopLayer",
     "CafeShopLayer",
+    // [2026-12-13 第十九轮补查 R19X-ISL-1] 同样「始终认领、点面板外就关」的面板(ccTouchBegan 里发 detech/detach,-128 吞触摸):
+    // 探险船 @0x368114、超级贝壳树 @0x369dec、领奖弹层 @0x373eb8、圣诞树 @0x348430、水塔 @0x3e99c0。全二进制这类面板共 22 个,
+    // 以前漏了这 5 个,滚一下就把面板关掉。
+    "DiscoveryShipView",
+    "SuperShellTreeView",
+    "NewRewardsLayer",
+    "ChrismasTreeView",
+    "WaterTowerView",
 ];
 
 /// [2026-11-07 第十九轮 R19-A-1/B-1/B-2/C-2/E-1/G-04] 滚轮虚拟捏合能否投给这个视图:
