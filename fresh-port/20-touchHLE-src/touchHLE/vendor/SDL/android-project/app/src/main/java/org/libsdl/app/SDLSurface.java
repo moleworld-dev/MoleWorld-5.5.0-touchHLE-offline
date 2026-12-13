@@ -272,6 +272,12 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                         // see the documentation of getPressure(i)
                         p = 1.0f;
                     }
+                    // [MoleWorld 2026-12-13 第十九轮补查 R19X-C1] 安卓 13 起,多指时系统只撤销其中一根手指(防误触判定掌缘、
+                    // 握持的拇指)用的是 ACTION_POINTER_UP 加 FLAG_CANCELED(0x20,API 33;compileSdk 31 没有这个常量),
+                    // 不是整组的 ACTION_CANCEL。照下面 ACTION_CANCEL 的约定把压力填 -1,touchHLE 见负压力的抬起改成取消。
+                    if (action == MotionEvent.ACTION_POINTER_UP && (event.getFlags() & 0x20) != 0) {
+                        p = -1.0f;
+                    }
                     SDLActivity.onNativeTouch(touchDevId, pointerFingerId, action, x, y, p);
                     break;
 
