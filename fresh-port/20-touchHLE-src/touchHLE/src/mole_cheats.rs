@@ -203,6 +203,8 @@ static ISLAND_TICK_RUNNING: AtomicBool = AtomicBool::new(false);
 /// [2026-09-16 黄金岛审查修 I5-01] 岛农场任务 4「雇一只摩尔」的完成信号本次进岛是否已补发(一次性)。
 /// 进岛(loadNewScene:10)时清零,补发成功后置位,避免每拍重发。
 static ISLAND_QUEST4_SENT: AtomicBool = AtomicBool::new(false);
+/// [2026-12-13] 进岛后要清一次建造商店单例(见 island_purge_village_store)。loadNewScene:10 置位,岛节拍里消费。
+static ISLAND_STORE_PURGE_PENDING: AtomicBool = AtomicBool::new(false);
 /// [审计修] 岛存档正在落盘(island_flush 内部会调 saveUserinfoToLocal 等,别让它们反过来置脏形成 1.5s 循环)。
 static ISLAND_FLUSHING: AtomicBool = AtomicBool::new(false);
 /// [审计修] 进岛加载中:[LoadingManager enterLoadingWithDelegate:nextSceneId:10] 起,到 [SceneMannager loadNewScene:10] 止。
@@ -10701,6 +10703,39 @@ fn porter_touch_end(env: &mut Environment, slots: &PorterSlots) {
     }
 }
 
+/// [2026-12-13] 进岛后清掉主村留下的建造商店单例,岛上第一次点「建造」从岛上的商店首页开始。
+/// 建造商店 NewStyleStoreMainLayer 是主村和岛共用的单例(静态 0xb40ff4),关掉时保留上次打开的子页
+/// (-[NewStyleStoreMainLayer showWithTarget:selector:]@0x3aee78 的 0x3af294 起:子视图还在就接着显示)。
+/// 原版换场景时会清它:回主村在 -[LoadingMainVillage updateLoading:]@0x254594,离开主村在
+/// -[VillageMenuLayer dealloc]@0x5edc8(连同 CropViewLayer)。实测(MOLE_TRACE)进岛时 InGameScene 走了 dealloc,
+/// VillageMenuLayer 没有,商店单例原样带到岛上:新号在主村「趣味设施」买完面包房再进岛,点「建造」打开的是主村
+/// 那一页(主村的商品、图标缺失),引导箭头指着返回。这里在进岛后的第一个岛节拍(宿主自排的选择子,可以发消息)
+/// 照原版 dealloc 里那一句发 +[NewStyleStoreMainLayer purgeSharedInstance]@0x3ae554;商店正开着(有父节点)就不动。
+fn island_purge_village_store(env: &mut Environment) {
+    if !ISLAND_STORE_PURGE_PENDING.swap(false, O) {
+        return;
+    }
+    let Some(store_bits) = peek_u32(env, 0xb40ff4).filter(|&p| p != 0) else {
+        return;
+    };
+    let store: id = Ptr::from_bits(store_bits);
+    let s_parent = env.objc.register_host_selector("parent".to_string(), &mut env.mem);
+    let parent: id = msg_send(env, (store, s_parent));
+    if parent != nil {
+        log!("[MOLECHEAT] island: 建造商店正开着,不清主村留下的商店单例");
+        return;
+    }
+    let cls = env.objc.get_known_class("NewStyleStoreMainLayer", &mut env.mem);
+    if cls == nil {
+        return;
+    }
+    let s_purge = env
+        .objc
+        .register_host_selector("purgeSharedInstance".to_string(), &mut env.mem);
+    let _: () = msg_send(env, (cls, s_purge));
+    log!("[MOLECHEAT] island: 已清掉主村留下的建造商店单例(原版在 VillageMenuLayer dealloc 里清)");
+}
+
 /// [2026-11-07 第十九轮 R19-E-3] 小游戏期间把 iOS 屏幕边缘的系统手势改成「先交给游戏、再划一次才给系统」。
 /// 平时(a448c75)设 SDL_IOS_HIDE_HOME_INDICATOR=1:主屏指示条自动隐藏、系统手势一次生效;但切水果等划动类小游戏从底边往上
 /// 起刀会直接回主屏、从顶边往下划会拉出通知中心,这一刀被系统取消。原版 iOS 5/6 隐藏状态栏的全屏应用,下拉通知中心本来就要
@@ -12537,6 +12572,7 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             ISLAND_LOADING.store(false, O);
             ISLAND_EXITING.store(false, O);
             ISLAND_QUEST4_SENT.store(false, O); // [I5-01] 每次进岛重新判一次任务 4
+            ISLAND_STORE_PURGE_PENDING.store(true, O); // [2026-12-13] 见 island_purge_village_store
             ISLAND_SCENE_MGR.store(env.cpu.regs()[0], O);
             // ★【已回滚】曾在此 load_island_shop_atlases 补加载 4 个建筑商店图集——实测它把黄金岛渲染搞坏成全绿场地。
             log!("[MOLECHEAT] island: >> loadNewScene (建 GameNewScene),ON_ISLAND=true");
@@ -12626,6 +12662,7 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             island_resend_quest4_action(env);
             if ON_ISLAND.load(O) && !ISLAND_EXITING.load(O) && !ISLAND_LOADING.load(O) {
                 island_apply_min_zoom(env);
+                island_purge_village_store(env);
             }
             if ON_ISLAND.load(O) && ISLAND_DIRTY.load(O) {
                 // [2026-09-24 第四轮 K3 I6-5] 上一轮有岛档写盘失败时,退避期(10 秒)过了才重试。
