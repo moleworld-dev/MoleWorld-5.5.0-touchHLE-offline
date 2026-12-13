@@ -9765,6 +9765,13 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
                 }
                 let mut q: CGPoint = ui43_inner(env, |env| msg_send(env, (recv, sel, p)));
                 q.x -= off;
+                // [2026-12-13 第十九轮补查 R19X-STORE-1] 按下判定(0x8fb60):设计 x 落在 [0,1024) 之外的点在原版 iPad 上是屏幕外、
+                // 根本按不到,这里让它不命中。建造商店商品表格的判定框比面板宽,原版多出来的那截被屏幕右边截掉;宽屏下露出来,
+                // 画的是空白底板,搭在上面的手指却占住表格(CCScrollView 一次只认一根手指),另一指点商品、拖列表都没反应。
+                let qx0 = q.x;
+                if lr == 0x8fb60 && !(qx0 >= 0.0 && qx0 < UI43_W) {
+                    q.x = -1.0e6;
+                }
                 env.mem.write(MutPtr::<CGPoint>::from_bits(regs[0]), q);
                 if ui43_debug_touch() {
                     let (qx, qy) = (q.x, q.y);
