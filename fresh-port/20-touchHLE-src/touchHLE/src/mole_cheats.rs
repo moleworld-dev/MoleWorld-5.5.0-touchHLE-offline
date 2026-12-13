@@ -10566,7 +10566,10 @@ fn porter_grab_put_ref(env: &mut Environment, porter: u32, down_pt: CGPoint, slo
     let c = (t_col & 1) ^ 1;
     // C 的截断除法(0x2f7c0 add r2,r2,r2,lsr#31 ; asr #1)。
     let trunc_half = |v: i32| v / 2;
-    (-64..=64)
+    // [2026-12-13 第十九轮补查 R19N-2] 只取 S ≥ 0:原版 putRef 恒在占地范围内(S ≥ 0),截断除法等于向下取整,换列时底座格
+    // 一致平移;S < 0 时 trunc 向零取整,奇偶列算出的行差一行,从图身最下沿(底座两侧)起拖再横拖,建筑每跨一列上下跳 30 点。
+    // 解不出就退回占地中心(25a4e85 之前的做法)。
+    (0..=64)
         .filter(|s| (s - d).rem_euclid(2) == 0 && trunc_half(s + c) == e)
         .map(|s| ((s - d) / 2, (s + d) / 2))
         .find(|&(rx, ry)| {
