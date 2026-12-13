@@ -2733,6 +2733,14 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
         // [2026-10-28] 修改器「召唤」的命令行入口(无头测试打开旧活动等界面;与菜单同一个 summon_class,拒绝规则一致)。
         // [2026-11-07] `invoke <类名> <无参方法>`:在当前场景树里找第一个该类的节点(找不到再试 +sharedInstance 单例),
         // 给它发这个无参消息,走游戏自己的入口(如 invoke VillageMenuLayer onAddGoodsSelected 打开仓库)。测试用。
+        // [2026-12-13 第十九轮补查] `cheat <开关名>`:按名字切换修改器开关(同菜单里点一下),如 cheat fix_divine。
+        "cheat" => match args.as_slice() {
+            [key] => {
+                crate::mole_cheats::toggle(key);
+                Ok(format!("开关 {} 现在是 {}", key, if crate::mole_cheats::is_on(key) { "开" } else { "关" }))
+            }
+            _ => Err("用法:cheat <开关名>".to_string()),
+        },
         "invoke" => match args.as_slice() {
             [class, selector] => invoke_on_node(env, class, selector),
             _ => Err("用法:invoke <类名> <无参方法>".to_string()),
