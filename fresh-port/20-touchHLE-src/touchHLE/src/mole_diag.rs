@@ -453,23 +453,30 @@ pub fn next_inject() -> Option<Inject> {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(4)
                 .min(240);
-            let mut seq = vec![(FINGER_DOWN, 0, nx1, ny1)];
-            for i in 1..=steps {
-                let t = i as f32 / steps as f32;
-                seq.push((FINGER_MOTION, 0, nx1 + (nx2 - nx1) * t, ny1 + (ny2 - ny1) * t));
-            }
             // 第 6 个参数:1 = 以系统取消结束(负压力);[2026-11-07] 2 = 按住不放(不推抬起),
-            // 留给随后的 suspend / menu 以取消收尾,验证外部取消路径。
+            // 留给随后的 suspend / menu 以取消收尾,验证外部取消路径;[2026-12-13] 3 = 只抬起(不推按下和移动,
+            // 在终点抬起一根之前用 2 按住的手指)。第 7 个参数:手指号(缺省 0),与模式 2/3 搭配可以分别驱动两根手指,
+            // 验证「一根手指搭着不动、另一根手指操作」。
             let mode = it.next();
             let cancel = mode == Some("1");
             let hold = mode == Some("2");
+            let lift_only = mode == Some("3");
+            let finger: i64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0).clamp(0, 9);
+            let mut seq = Vec::new();
+            if !lift_only {
+                seq.push((FINGER_DOWN, finger, nx1, ny1));
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    seq.push((FINGER_MOTION, finger, nx1 + (nx2 - nx1) * t, ny1 + (ny2 - ny1) * t));
+                }
+            }
             if !hold {
-                seq.push((FINGER_UP, 0, nx2, ny2));
+                seq.push((FINGER_UP, finger, nx2, ny2));
             }
             push_sdl_finger_events(&seq, false, 0, if cancel { -1.0 } else { 1.0 });
             log_line(&format!(
-                "INJECT fdrag ({}, {}) -> ({}, {}) ({} steps, cancel={}, hold={})",
-                nx1, ny1, nx2, ny2, steps, cancel, hold
+                "INJECT fdrag 手指 {} ({}, {}) -> ({}, {}) ({} steps, cancel={}, hold={}, lift_only={})",
+                finger, nx1, ny1, nx2, ny2, steps, cancel, hold, lift_only
             ));
             None
         }
