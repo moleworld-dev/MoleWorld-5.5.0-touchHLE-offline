@@ -1518,6 +1518,11 @@ pub(super) fn wheel_scroll_list(env: &mut Environment, at: Coords, notches: f32)
         if container == nil {
             return;
         }
+        // [2026-12-13] 淘米版 -[CCScrollView deaccelerateScrolling:]@0x8f320 没有「滑停就注销」的分支,松手后一直每帧在跑,
+        // 只有手指再按下(isDragging_ = 1,0x8f344)才注销自己。列表被甩到头以后它每帧把容器夹回边界,滚轮改的位置
+        // 下一帧就被拉回去(实测建造商店基础建筑列表甩到底后滚轮 0 → -192 → 0)。这里照手指按下的效果先把它注销。
+        let deaccel = env.objc.register_host_selector("deaccelerateScrolling:".to_string(), &mut env.mem);
+        let _: () = msg![env; list unschedule:deaccel];
         let _: () = msg![env; container setPosition:new];
         let delegate = read_id_ivar(env, list, "delegate_").unwrap_or(nil);
         if delegate != nil {
