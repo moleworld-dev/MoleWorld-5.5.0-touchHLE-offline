@@ -1111,7 +1111,7 @@ fn strptime(
     }
 }
 
-fn strftime(
+pub fn strftime(
     env: &mut Environment,
     s: MutPtr<u8>,
     max_size: GuestUSize,
@@ -1222,12 +1222,21 @@ fn strftime(
                 let gmtoff = time_val.tm_gmtoff;
                 res.extend_from_slice(format_gmt_offset_name(gmtoff).as_bytes());
             }
+            // [同步上游 2026-12-13] 10c41326
+            b'#' => {
+                // macOS seems to skip that completly
+                res.extend_from_slice(b"#");
+            }
             _ => unimplemented!(
                 "Format character '{}'. Formatted up to index {}",
                 specifier as char,
                 format_char_idx
             ),
         }
+    }
+
+    if res.len() >= max_size as usize {
+        return 0;
     }
 
     let middle = if ((max_size - 1) as usize) < res.len() {
