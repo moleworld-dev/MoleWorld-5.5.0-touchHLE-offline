@@ -1102,7 +1102,9 @@ fn wheel_pinch_allowed_for(env: &mut Environment, view: id) -> bool {
                     .object_lookup_ivar(&env.mem, delegate, &"visible_".to_string())
                     .map(|p| env.mem.read(p.cast::<u8>().cast_const()))
                     .unwrap_or(1);
-                if visible != 0 {
+                // [2026-12-13 第十九轮补查 R19X-L-2] 父节点隐藏的不算:拍照模式的相框列表挂在隐藏的 frameNode_ 下
+                // (-[CameraLayer initVipPhotoFrame] 0xab396 setVisible:NO),表格自身 visible_ 仍是 1,以前一直挡住取景缩放。
+                if visible != 0 && node_chain_running_visible(env, delegate) {
                     log!("[滚轮] 前台有 {}(可见),这次滚轮不当地图缩放交给游戏", hit);
                     return false;
                 }
