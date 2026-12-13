@@ -1510,7 +1510,19 @@ pub(super) fn wheel_scroll_list(env: &mut Environment, at: Coords, notches: f32)
         if (new.x - offset.x).abs() < 0.5 && (new.y - offset.y).abs() < 0.5 {
             return;
         }
-        let _: () = msg![env; list setContentOffset:new];
+        // [2026-12-13] 不走 -[CCScrollView setContentOffset:animated:]@0x8edac:它在竖向时把 y 夹到淘米自加的 [offsetY_, 0]
+        // (0x8ee36),建造商店商品列表的 offsetY_ 是 0,位置会被夹回原处(仓库、岛上进货列表不受影响,所以上一轮没发现)。
+        // 照手指拖动 ccTouchMoved: 的做法(0x8fe20)直接设容器位置,范围已按 min/maxContainerOffset 夹好,再照
+        // setContentOffset: 末尾(0x8effc)通知代理 scrollViewDidScroll:,让表格回收、补齐格子。
+        let container = read_id_ivar(env, list, "container_").unwrap_or(nil);
+        if container == nil {
+            return;
+        }
+        let _: () = msg![env; container setPosition:new];
+        let delegate = read_id_ivar(env, list, "delegate_").unwrap_or(nil);
+        if delegate != nil {
+            let _: () = msg![env; delegate scrollViewDidScroll:list];
+        }
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
             let class = env
