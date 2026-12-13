@@ -622,6 +622,7 @@ fn touch_slop_down(state: &mut HashMap<i64, MouseDragState>, map: &HashMap<Finge
                     down: coords,
                     broke: false,
                     last: None,
+                    down_at: Instant::now(),
                 },
             );
         }
@@ -678,12 +679,30 @@ fn touch_slop_move(
 /// 游戏看到的是原地点击,与鼠标 K15 的处理一致;越过的按真实坐标。
 /// 注意 SDL_SendTouch 生成 FINGERUP 时不用抬起时传入的坐标,而是沿用该手指最后一次移动的坐标(SDL_touch.c
 /// 「I don't trust the coordinates passed on fingerUp」),所以真机上不存在「位移只体现在抬起事件里」的情况。
-fn touch_slop_up(state: &mut HashMap<i64, MouseDragState>, map: &mut HashMap<FingerId, Coords>) {
+/// [2026-12-13 第十九轮补查 R19B-PLAT-1] 搭着的手指:按住超过 [REST_HOLD]、一直没越过阈值、期间有过被压住的位移,且抬起时
+/// 屏幕上没有别的手指——抬起前先把最后一个被压住的点作为一次移动补发(prefix,调用方插在抬起之前),抬起按该点上报。
+/// 原版 iPad 上搭着的手指必然产生亚点级 touchesMoved,列表(-[CCScrollView ccTouchMoved:]@0x8fc04 置 touchMoved_)和
+/// ObjSelector 都已判成「移动过」,抬起不点中;我们把抖动一直压着,手机横握时搭在右侧抽屉上的拇指一松,拇指下那一格就被
+/// 当成点了一下(仓库取出物品、岛上进货直接下单)。短促的点按(不到 REST_HOLD)仍按按下点上报,轻点容差不变;
+/// 还有别的手指按着时不补(单指移动会进摆放器/地图,见 10-11 触摸 P0),保持现状。与系统取消前补发(a67f2ec)同一做法。
+const REST_HOLD: Duration = Duration::from_millis(500);
+fn touch_slop_up(
+    state: &mut HashMap<i64, MouseDragState>,
+    map: &mut HashMap<FingerId, Coords>,
+    prefix: &mut HashMap<FingerId, Coords>,
+) {
     for (finger, coords) in map.iter_mut() {
         if let FingerId::Touch(id) = *finger {
             if let Some(drag) = state.remove(&id) {
                 if !drag.broke {
                     *coords = drag.down;
+                    if let Some(last) = drag.last {
+                        if state.is_empty() && drag.down_at.elapsed() >= REST_HOLD {
+                            prefix.insert(*finger, last);
+                            *coords = last;
+                            log_dbg!("[触屏起拖] 手指 {} 搭了 {:?} 后抬起:先补发被压住的位移 {:?}", id, drag.down_at.elapsed(), last);
+                        }
+                    }
                 }
             }
         }
@@ -700,6 +719,8 @@ struct MouseDragState {
     /// [2026-10-10 触摸 P0] 最后一个被阈值压住、且与按下点不同的坐标(越过阈值时先补发它,见 touch_slop_move;
     /// [2026-11-07] 鼠标左键拖动同样补发,见 E::MouseMotion 分支)。
     last: Option<Coords>,
+    /// [2026-12-13 第十九轮补查 R19B-PLAT-1] 按下的时刻(见 touch_slop_up 的「搭着的手指」)。
+    down_at: Instant,
 }
 
 struct DpadState {
@@ -1861,6 +1882,7 @@ impl Window {
                         down: coords,
                         broke: false,
                         last: None,
+                        down_at: Instant::now(),
                     });
                     Event::TouchesDown(HashMap::from([(FingerId::Mouse, coords)]))
                 }
@@ -2321,7 +2343,7 @@ impl Window {
                             Event::TouchesCancel(map)
                         }
                         E::FingerUp { .. } => {
-                            touch_slop_up(&mut self.touch_drag, &mut map);
+                            touch_slop_up(&mut self.touch_drag, &mut map, &mut slop_prefix);
                             Event::TouchesUp(map)
                         }
                         E::FingerMotion { .. } => {
@@ -2381,7 +2403,10 @@ impl Window {
                 self.event_queue.push_back(Event::TouchesMove(slop_prefix));
                 self.event_queue.push_back(main);
             } else {
-                coalesce_queued_touch_move(&mut self.event_queue);
+                // [2026-12-13 第十九轮补查 R19X-MG-1] 小游戏里不合并(见 mole_cheats::MINI_GAME_ACTIVE)。
+                if !crate::mole_cheats::MINI_GAME_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                    coalesce_queued_touch_move(&mut self.event_queue);
+                }
             }
         }
 

@@ -671,6 +671,12 @@ fn handle_touches_up(env: &mut Environment, mut map: HashMap<FingerId, Coords>) 
         let _: () = msg![env; view touchesEnded:touches withEvent:event];
     }
 
+    // [2026-12-13 第十九轮补查 R19B-MAP-2] 最后一根手指抬起:图身拖动的抓取偏移若还没收尾(另一指点 ✓ 完成摆放、两指同帧抬起、
+    // 拖动中交互被关,原版都不派发 -[Porter touchEnd:]),在这里复位。摆放器自己的 touchEnd: 钩子在上面的派发里先收尾过就是空操作。
+    if env.framework_state.uikit.ui_touch.current_touches.is_empty() {
+        crate::mole_cheats::porter_grab_restore(env, "最后一根手指抬起");
+    }
+
     release(env, pool);
 }
 
@@ -1010,6 +1016,14 @@ const WHEEL_PINCH_BLOCKERS: &[&str] = &[
     "MusicHallLayer",
     "JunkShopLayer",
     "CafeShopLayer",
+    // [2026-12-13 第十九轮补查 R19X-ISL-1] 同样「始终认领、点面板外就关」的面板(ccTouchBegan 里发 detech/detach,-128 吞触摸):
+    // 探险船 @0x368114、超级贝壳树 @0x369dec、领奖弹层 @0x373eb8、圣诞树 @0x348430、水塔 @0x3e99c0。全二进制这类面板共 22 个,
+    // 以前漏了这 5 个,滚一下就把面板关掉。
+    "DiscoveryShipView",
+    "SuperShellTreeView",
+    "NewRewardsLayer",
+    "ChrismasTreeView",
+    "WaterTowerView",
 ];
 
 /// [2026-11-07 第十九轮 R19-A-1/B-1/B-2/C-2/E-1/G-04] 滚轮虚拟捏合能否投给这个视图:
@@ -1088,7 +1102,9 @@ fn wheel_pinch_allowed_for(env: &mut Environment, view: id) -> bool {
                     .object_lookup_ivar(&env.mem, delegate, &"visible_".to_string())
                     .map(|p| env.mem.read(p.cast::<u8>().cast_const()))
                     .unwrap_or(1);
-                if visible != 0 {
+                // [2026-12-13 第十九轮补查 R19X-L-2] 父节点隐藏的不算:拍照模式的相框列表挂在隐藏的 frameNode_ 下
+                // (-[CameraLayer initVipPhotoFrame] 0xab396 setVisible:NO),表格自身 visible_ 仍是 1,以前一直挡住取景缩放。
+                if visible != 0 && node_chain_running_visible(env, delegate) {
                     log!("[滚轮] 前台有 {}(可见),这次滚轮不当地图缩放交给游戏", hit);
                     return false;
                 }
@@ -1357,7 +1373,7 @@ fn reset_friends_village_after_cancel(env: &mut Environment, layer: id) {
 /// 不存在就不调 +instance,免得凭空建一个。调用方已确认没有别的手指还按着;在运行循环处理事件时调用,可以发消息。
 fn reset_porters_after_cancel(env: &mut Environment) {
     // [2026-11-07 第十九轮 R19-D-4] 按图身起拖用的是抓取偏移(putRef 可能在占地范围外),收尾时复位到占地中心。
-    crate::mole_cheats::porter_grab_restore(env);
+    crate::mole_cheats::porter_grab_restore(env, "触摸被取消");
     for (static_slot, menu_class) in [(0xb40968u32, "EditMenuLayer"), (0xb40c04u32, "NewSceneEditMenuLayer")] {
         let porter_bits: GuestUSize = env.mem.read(ConstPtr::<GuestUSize>::from_bits(static_slot));
         if porter_bits == 0 {
