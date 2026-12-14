@@ -129,7 +129,7 @@ jobs:
           files: fresh-port/20-touchHLE-src/touchHLE/MoleWorld_${{ env.MOLE_VERSION_SLUG }}_Windows_X86_64.zip
 
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # [2026-12-14] ubuntu-latest 换成 26.04 后 openal-soft/SDL 编不过、7z 解 NDK 报「危险链接」;固定回上次发版成功的镜像
     steps:
       - name: Checkout (no LFS, no submodules)
         uses: actions/checkout@v4
@@ -207,7 +207,7 @@ jobs:
           files: fresh-port/20-touchHLE-src/touchHLE/MoleWorld_${{ env.MOLE_VERSION_SLUG }}_Linux_X86_64.tar.gz
 
   build-android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # [2026-12-14] ubuntu-latest 换成 26.04 后 openal-soft/SDL 编不过、7z 解 NDK 报「危险链接」;固定回上次发版成功的镜像
     defaults:
       run:
         working-directory: fresh-port/20-touchHLE-src/touchHLE
