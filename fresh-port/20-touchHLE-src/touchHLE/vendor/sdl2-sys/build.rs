@@ -455,6 +455,7 @@ fn copy_library_symlink(src_path: &Path, target_path: &Path) {
         let deps_path = target_path.join("deps");
         for path in &[target_path, &deps_path] {
             let dst_path = path.join(src_path.file_name().expect("Path missing filename"));
+            let _ = fs::create_dir_all(path); // [MoleWorld 2026-12-14] 同上
             // Silently drop errors here, in case the symlink already exists.
             let _ = std::os::unix::fs::symlink(&link_path, &dst_path);
         }
@@ -472,6 +473,9 @@ fn copy_library_file(src_path: &Path, target_path: &Path) {
     let deps_path = target_path.join("deps");
     for path in &[target_path, &deps_path] {
         let dst_path = path.join(src_path.file_name().expect("Path missing filename"));
+        // [MoleWorld 2026-12-14] 新版 Cargo 的构建目录布局下 deps 目录不一定已经存在(安卓 CI 与本机 cargo ndk
+        // 都在这里 panic:Failed to copy ... to .../release/deps/libSDL2main.a),拷贝前先建目录。
+        let _ = fs::create_dir_all(path);
 
         fs::copy(src_path, &dst_path).unwrap_or_else(|_| {
             panic!(
