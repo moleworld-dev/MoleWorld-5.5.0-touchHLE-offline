@@ -10803,10 +10803,19 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     if class == "MiniGameManager" {
         if sel == "startMiniGame:playType:callbackTarget:select:" {
             mini_game_edge_gestures(true);
-        } else if sel == "endMiniGame" || sel == "onGetDivineDataListFailed" {
+        } else if sel == "endMiniGame" {
+            mini_game_edge_gestures(false);
+        } else if sel == "onGetDivineDataListFailed" {
             // [2026-12-13 第十九轮补查 R19N-5] 占卜屋取奖池超时(-[MiniGameManager onGetDivineDataListFailed]@0xf49bc)自己恢复
             // 村庄状态、不经过 endMiniGame,这里一并收尾。
-            mini_game_edge_gestures(false);
+            // [2026-12-14] 只在占卜没开起来时收尾:这个超时定时器是 enterMiniGame:stage:@0xf41ba 排的,成功回调
+            // onGetDivineDataListFinished@0xf4a6c 并不注销它,奖池到了以后它照样触发一次(实测进场后几秒)。那时
+            // m_curMiniGame(+236,0xf4ac2 写入 DivineGame)已经有值,占卜正在进行,不能标成退场。
+            let this = env.cpu.regs()[0];
+            let running = peek_ivar(env, this, 0xb04530).map_or(false, |p| p != 0);
+            if !running {
+                mini_game_edge_gestures(false);
+            }
         }
         // MiniGameManager 的其它钩子在下面照常处理。
     }
