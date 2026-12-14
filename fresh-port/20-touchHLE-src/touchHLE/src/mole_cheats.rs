@@ -9275,6 +9275,18 @@ fn ui43_stretch_child(env: &mut Environment, ch: id, off: f32, real_w: f32, s: &
         }
         return;
     }
+    // [2026-12-14] 纯色全屏层(CCLayerColor,不含渐变层)不拉伸、不挪位置,改为把色块四边形扩到整屏(与根层同一做法)。
+    // 占卜屋抽球弹框的暗色遮罩建在屏外 (1024,768),显示时游戏再把它挪回 (0,0):按「挂上去那一刻」拉伸并挪到 −off 的做法
+    // 被这次挪位冲掉,遮罩右移 off,左侧一条没盖住(1670 宽实测左边 323 点是亮的)。色块四边形按局部坐标 [−off, 真实宽−off]
+    // 写,游戏之后怎么设位置、锚点都盖满整屏;停在屏外时仍在屏外。
+    if !rel
+        && (sx - 1.0).abs() < 0.001
+        && ui43_is_kind(env, ch, "CCLayerColor")
+        && !ui43_is_kind(env, ch, "CCLayerGradient")
+    {
+        ui43_extend_color_quad(env, ch, off, real_w, s);
+        return;
+    }
     let nx = if rel {
         ap.x * real_w - off
     } else {
