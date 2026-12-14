@@ -2680,6 +2680,53 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
             ["store"] => open_building_store(env),
             // [2026-11-07 第十九轮] 对象表计数(衡量触摸事件对象泄漏,见 ObjC::object_count)。
             ["objs"] => Ok(format!("对象表 {} 个", env.objc.object_count())),
+            // [2026-12-14] 按类统计对象数,并列出比上一次调用增加最多的类(找泄漏)。
+            ["objhist"] => {
+                static PREV: std::sync::Mutex<Option<std::collections::HashMap<String, usize>>> =
+                    std::sync::Mutex::new(None);
+                let cur = env.objc.object_class_histogram(&env.mem);
+                let mut prev = PREV.lock().unwrap_or_else(|p| p.into_inner());
+                let mut out = format!("对象表 {} 个;", env.objc.object_count());
+                if let Some(old) = prev.as_ref() {
+                    let mut d: Vec<(i64, &String)> = cur
+                        .iter()
+                        .map(|(k, &v)| (v as i64 - *old.get(k).unwrap_or(&0) as i64, k))
+                        .filter(|(n, _)| *n != 0)
+                        .collect();
+                    d.sort_by(|a, b| b.0.cmp(&a.0));
+                    out.push_str(" 与上次相比:");
+                    for (n, k) in d.iter().take(12) {
+                        out.push_str(&format!(" {}{:+}", k, n));
+                    }
+                } else {
+                    out.push_str(" 已记基准,再调一次看增量");
+                }
+                *prev = Some(cur);
+                // 新出现且还活着的字符串抽样(看泄漏的是什么内容)。
+                static SEEN: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+                let ids = env.objc.object_ids();
+                let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(old) = seen.as_ref() {
+                    let mut n = 0;
+                    out.push_str(" 新字符串抽样:");
+                    for &o in ids.iter() {
+                        if n >= 10 {
+                            break;
+                        }
+                        if old.contains(&o.to_bits()) {
+                            continue;
+                        }
+                        let isa = crate::objc::ObjC::read_isa(o, &env.mem);
+                        if env.objc.try_get_class_name(isa) == Some("_touchHLE_NSString") {
+                            let v = crate::frameworks::foundation::ns_string::to_rust_string(env, o);
+                            out.push_str(&format!(" 「{}」", v.chars().take(40).collect::<String>()));
+                            n += 1;
+                        }
+                    }
+                }
+                *seen = Some(ids.iter().map(|o| o.to_bits()).collect());
+                Ok(out)
+            }
             // [2026-12-13 第十九轮补查] 摆放器状态(判断物件落在哪一格、抓取偏移有没有复位;编辑菜单的坐标在自动挪位后不可靠)。
             ["porter"] => Ok(porter_dump(env)),
             ["weather", k] => {
