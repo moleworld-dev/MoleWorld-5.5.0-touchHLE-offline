@@ -128,6 +128,25 @@ impl ObjC {
             mole_hook_sels: None,
         }
     }
+
+    /// [2026-12-14] 诊断:对象表里所有对象的地址(dev objhist 用,找出两次调用之间新出现的对象)。
+    pub fn object_ids(&self) -> Vec<id> {
+        self.objects.keys().copied().collect()
+    }
+    /// [2026-12-14] 诊断:按类名统计对象表(dev objhist 用,找泄漏的是哪一类对象)。
+    pub fn object_class_histogram(&self, mem: &crate::mem::Mem) -> std::collections::HashMap<String, usize> {
+        let mut h = std::collections::HashMap::new();
+        for &obj in self.objects.keys() {
+            let name = if self.classes.values().any(|&c| c == obj) {
+                "(类对象)".to_string()
+            } else {
+                let isa = Self::read_isa(obj, mem);
+                self.try_get_class_name(isa).unwrap_or("?").to_string()
+            };
+            *h.entry(name).or_insert(0) += 1;
+        }
+        h
+    }
 }
 
 pub const DYLIB: HostDylib = HostDylib {

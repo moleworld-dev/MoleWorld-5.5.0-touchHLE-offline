@@ -12680,6 +12680,13 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             //   栈上没有任何游戏方法体(island_flush 本来就在这里发大量 msg_send),是全文件发消息最安全的点;
             //   而 finish 会对正打开的 ApartmentView 发 detech(卸载面板 + 回调),在 setter 钩子里触发它等于
             //   在 onButtonCallSelected: 方法体中段把 self 拆了,后面还要读 self->itemmoney,窗口危险且可能重入。
+            // [2026-12-14] 节拍主体包一层自动释放池。本臂由运行循环 perform 相位直接调,外面没有池:这里调到的游戏方法
+            // (任务 4 补发里的查询、curVisibleArea 等)返回的自动释放对象没人回收,在岛上每秒漏 1 个 NSNumber + 1 个 NSString
+            // (dev objhist 实测 60 秒 NSNumber+62、NSString+61;半小时挂机对象数只增不减)。其它在这个相位发消息的地方
+            // (state1 布局注入、即时落盘)早就各自包了池。
+            let pool_cls = env.objc.get_known_class("NSAutoreleasePool", &mut env.mem);
+            let new_s = island_sel(env, "new");
+            let tick_pool: id = msg_send(env, (pool_cls, new_s));
             island_resend_quest4_action(env);
             if ON_ISLAND.load(O) && !ISLAND_EXITING.load(O) && !ISLAND_LOADING.load(O) {
                 island_apply_min_zoom(env);
@@ -12704,6 +12711,8 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             {
                 island_show_block_prompt(env);
             }
+            let drain_s = island_sel(env, "drain");
+            let _: () = msg_send(env, (tick_pool, drain_s));
             if island_session_active() {
                 schedule_island_tick(env);
             } else {

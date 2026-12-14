@@ -315,6 +315,8 @@ fn get_nib_name(env: &mut Environment, view_controller: id, bundle: id) -> id {
 
     let class: Class = msg![env; view_controller class];
     let class_name: id = NSStringFromClass(env, class);
+    // [MoleWorld 2026-12-14] NSStringFromClass 现在返回自动释放的字符串;下面按持有一份引用来用,这里 retain。
+    retain(env, class_name);
     let class_name_str = to_rust_string(env, class_name);
 
     if let Some(name) = class_name_str.strip_suffix("Controller") {
