@@ -2,13 +2,15 @@
 
 use super::ns_string;
 use crate::dyld::{export_c_func, FunctionExports};
-use crate::objc::{id, nil, Class, SEL};
+use crate::objc::{autorelease, id, nil, Class, SEL};
 use crate::Environment;
 
 fn NSStringFromSelector(env: &mut Environment, selector: SEL) -> id {
     // TODO: caching?
     let string = selector.as_str(&env.mem).to_string();
-    ns_string::from_rust_string(env, string)
+    // [MoleWorld 2026-12-14] 按约定返回自动释放的字符串(原来返回 +1 的,调用方不会 release,每调一次漏一个)。
+    let s = ns_string::from_rust_string(env, string);
+    autorelease(env, s)
 }
 
 fn NSSelectorFromString(env: &mut Environment, string: id) -> SEL {
@@ -23,7 +25,10 @@ pub fn NSStringFromClass(env: &mut Environment, class: Class) -> id {
     }
     // TODO: caching?
     let string = env.objc.get_class_name(class).to_string();
-    ns_string::from_rust_string(env, string)
+    // [MoleWorld 2026-12-14] 按约定返回自动释放的字符串。原来返回 +1 的:游戏内置的 TalkingData 统计 SDK 每秒对事件类
+    // 调一次(实测岛上每秒漏一个 "TDGALevelUp"/"TDGAUpdateAccountProfile"),挂机越久对象表越大。
+    let s = ns_string::from_rust_string(env, string);
+    autorelease(env, s)
 }
 
 fn NSClassFromString(env: &mut Environment, string: id) -> Class {
