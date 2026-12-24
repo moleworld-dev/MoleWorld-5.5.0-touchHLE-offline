@@ -3361,16 +3361,33 @@ impl Window {
     /// restartInput(),新的输入连接从空文本开始,和刚弹出键盘时一样(删已有字走 KEYCODE_DEL 按键),键盘不收起。
     /// 其他平台没有这层差量,空操作。
     pub fn reset_text_input_connection(&self) {
+        // 与 MainActivity.COMMAND_RESTART_INPUT 一致(SDL 的 COMMAND_USER = 0x8000 起为自定义命令)。
+        const COMMAND_RESTART_INPUT: u32 = 0x8001;
+        if !self.send_android_message(COMMAND_RESTART_INPUT, 0) {
+            log!("安卓输入法:重置输入连接的消息没发出去");
+        }
+    }
+
+    /// [2026-12-24 第二十轮] 给安卓 MainActivity 发一条自定义命令(见 MainActivity.onUnhandledMessage),返回是否发出去;
+    /// 其他平台没有接收方,直接算成功。
+    ///
+    /// 必须在宿主主栈上调用(Environment::on_parent_stack_in_coroutine)。游戏代码跑在协程自己申请的栈上,安卓运行时在从 C
+    /// 进 Java 的入口检查栈指针,在协程栈上会误判成栈溢出:命令没执行,还留下一个挂起的 StackOverflowError,SDL 下一次
+    /// 手柄检测(每 3 秒)再进 Java 时整个进程被中止。v1.0.1 安卓包点开 2~3 秒必闪退就是这样来的。断言放在所有平台上,
+    /// 哪里忘了切栈,在电脑上跑就会立刻暴露。
+    pub fn send_android_message(&self, command: u32, param: i32) -> bool {
+        assert!(self.on_main_stack);
         #[cfg(target_os = "android")]
         {
             extern "C" {
                 fn SDL_AndroidSendMessage(command: u32, param: std::ffi::c_int) -> std::ffi::c_int;
             }
-            // 与 MainActivity.COMMAND_RESTART_INPUT 一致(SDL 的 COMMAND_USER = 0x8000 起为自定义命令)。
-            const COMMAND_RESTART_INPUT: u32 = 0x8001;
-            if unsafe { SDL_AndroidSendMessage(COMMAND_RESTART_INPUT, 0) } != 0 {
-                log!("安卓输入法:重置输入连接的消息没发出去");
-            }
+            unsafe { SDL_AndroidSendMessage(command, param) == 0 }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (command, param);
+            true
         }
     }
 

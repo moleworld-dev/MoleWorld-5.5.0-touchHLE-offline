@@ -368,14 +368,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 // [2026-10-29 R18-C-2] 本地通知交给宿主系统(iOS UNUserNotificationCenter / 安卓 AlarmManager,桌面只记日志),
 // 见 ui_local_notification.rs 与 mole_host。
 - (())cancelAllLocalNotifications {
-    crate::mole_host::cancel_all_notifications();
+    crate::mole_host::cancel_all_notifications(env);
 }
 - (())scheduleLocalNotification:(id)local_notif { // UILocalNotification *
     if local_notif == nil {
         return;
     }
     match super::ui_local_notification::to_pending(env, local_notif) {
-        Some(n) => crate::mole_host::schedule_notification(n.delay_secs, &n.body, &n.action),
+        Some(n) => crate::mole_host::schedule_notification(env, n.delay_secs, &n.body, &n.action),
         None => {
             log!("[本地通知] {:?} 没有未来的触发时间或正文为空,跳过", local_notif);
         }

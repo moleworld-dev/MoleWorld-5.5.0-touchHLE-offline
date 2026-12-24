@@ -1954,6 +1954,9 @@ impl Environment {
     /// functions need to be run on the main stack. Unfortunately, there's no
     /// documentation of which functions need to be called with this, so we
     /// have to check ourselves.
+    ///
+    /// [2026-12-24 第二十轮] 凡是会从 C 进 Java 的都要在这里面调。安卓上读写 SDL 提示和环境变量
+    /// (SDL_GetHint / SDL_SetHint / SDL_getenv)每次也会进一次 Java,同样算在内。不能嵌套调用。
     pub fn on_parent_stack_in_coroutine<F, R>(&mut self, f: F) -> R
     where
         F: FnOnce(&mut window::Window, &mut options::Options) -> R + Send,

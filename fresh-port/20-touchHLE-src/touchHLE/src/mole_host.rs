@@ -6,12 +6,24 @@
 //! [2026-10-29 第十八轮] 宿主平台集成:把游戏用到的系统服务接到 iOS / 安卓宿主上,桌面平台空操作。
 //!
 //! iOS 端的原生实现在 vendor/SDL/src/video/uikit/SDL_uikitmoleworld.m(SDL 的 UIKit 后端按通配符编译该目录);
-//! 安卓端在 android/app/src/main/java/org/touchhle/android/MainActivity.java,宿主→Java 走 SDL_AndroidSendMessage,
-//! Java→宿主走本文件导出的 JNI 原生函数。
+//! 安卓端在 android/app/src/main/java/org/touchhle/android/MainActivity.java,宿主→Java 走 SDL_AndroidSendMessage
+//! (一律经本文件的 [send_android_message] 切回主栈),Java→宿主走本文件导出的 JNI 原生函数。
 
+use crate::Environment;
 #[cfg(target_os = "android")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicI8, Ordering};
+
+/// [2026-12-24 第二十轮] 给安卓 MainActivity 发命令。本文件的函数都是游戏代码经系统接口调进来的,跑在协程栈上,
+/// 而安卓必须在主栈上进 Java(见 [crate::window::Window::send_android_message]),所以统一在这里切栈。
+/// 桌面同样走一遍、只是不真正发送,切栈这一步在电脑上就能测到。
+#[cfg(not(target_os = "ios"))]
+fn send_android_message(env: &mut Environment, command: u32, param: i32) -> bool {
+    if env.window.is_none() {
+        return true; // 无头模式没有窗口
+    }
+    env.on_parent_stack_in_coroutine(move |window, _| window.send_android_message(command, param))
+}
 
 // ───────────────────────── 音频会话(R18-C-1) ─────────────────────────
 //
@@ -67,7 +79,8 @@ pub enum AudioCategory {
 static LAST_CATEGORY: AtomicI8 = AtomicI8::new(-1);
 
 /// 把游戏请求的音频会话类别交给宿主。桌面平台空操作。
-pub fn set_audio_category(category: AudioCategory) {
+#[cfg_attr(target_os = "ios", allow(unused_variables))]
+pub fn set_audio_category(env: &mut Environment, category: AudioCategory) {
     let mix = category == AudioCategory::Ambient;
     if LAST_CATEGORY.swap(mix as i8, Ordering::Relaxed) == mix as i8 {
         return;
@@ -80,19 +93,15 @@ pub fn set_audio_category(category: AudioCategory) {
         }
         unsafe { MoleWorld_Audio_SetCategory(mix as std::ffi::c_int) };
     }
-    #[cfg(target_os = "android")]
+    #[cfg(not(target_os = "ios"))]
     {
         // 与 MainActivity.COMMAND_AUDIO_CATEGORY 一致:参数 1 = 混音(放掉音频焦点),0 = 独占(申请 AUDIOFOCUS_GAIN)。
         const COMMAND_AUDIO_CATEGORY: u32 = 0x8002;
-        if unsafe { SDL_AndroidSendMessage(COMMAND_AUDIO_CATEGORY, mix as std::ffi::c_int) } != 0 {
+        if !send_android_message(env, COMMAND_AUDIO_CATEGORY, mix as i32) {
             log!("[音频会话] 安卓:设置音频焦点的消息没发出去");
+            LAST_CATEGORY.store(-1, Ordering::Relaxed); // 下次再设时重试
         }
     }
-}
-
-#[cfg(target_os = "android")]
-extern "C" {
-    fn SDL_AndroidSendMessage(command: u32, param: std::ffi::c_int) -> std::ffi::c_int;
 }
 
 // ───────────────────────── 本地通知(R18-C-2) ─────────────────────────
@@ -105,7 +114,8 @@ extern "C" {
 // 免得宿主追加和 Java 读取同一个文件时丢条目。
 
 /// 预约一条 `delay_secs` 秒后触发的本地通知。
-pub fn schedule_notification(delay_secs: f64, body: &str, action: &str) {
+#[cfg_attr(target_os = "ios", allow(unused_variables))]
+pub fn schedule_notification(env: &mut Environment, delay_secs: f64, body: &str, action: &str) {
     log!(
         "[本地通知] 预约 {:.0} 秒后:{}(按钮「{}」)",
         delay_secs,
@@ -130,11 +140,22 @@ pub fn schedule_notification(delay_secs: f64, body: &str, action: &str) {
         unsafe { MoleWorld_Notify_Schedule(delay_secs, body.as_ptr(), action.as_ptr()) };
     }
     #[cfg(target_os = "android")]
-    android_write_notification(delay_secs, body, action);
+    if !android_write_notification(delay_secs, body, action) {
+        return;
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        // 与 MainActivity.COMMAND_NOTIFY_SCHEDULE 一致。
+        const COMMAND_NOTIFY_SCHEDULE: u32 = 0x8003;
+        if !send_android_message(env, COMMAND_NOTIFY_SCHEDULE, 0) {
+            log!("[本地通知] 安卓:预约提醒的消息没发出去");
+        }
+    }
 }
 
 /// 取消所有已预约、已投递的本地通知。
-pub fn cancel_all_notifications() {
+#[cfg_attr(target_os = "ios", allow(unused_variables))]
+pub fn cancel_all_notifications(env: &mut Environment) {
     log!("[本地通知] 全部取消");
     #[cfg(target_os = "ios")]
     {
@@ -143,18 +164,22 @@ pub fn cancel_all_notifications() {
         }
         unsafe { MoleWorld_Notify_CancelAll() };
     }
+    // 还没被 Java 读走的预约文件一并作废。
     #[cfg(target_os = "android")]
-    {
-        // 与 MainActivity.COMMAND_NOTIFY_CANCEL 一致。还没被 Java 读走的预约文件一并作废。
-        if let Some(dir) = android_notify_dir() {
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let _ = std::fs::remove_file(entry.path());
-                }
+    if let Some(dir) = android_notify_dir() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path());
             }
         }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        // 与 MainActivity.COMMAND_NOTIFY_CANCEL 一致。
         const COMMAND_NOTIFY_CANCEL: u32 = 0x8004;
-        unsafe { SDL_AndroidSendMessage(COMMAND_NOTIFY_CANCEL, 0) };
+        if !send_android_message(env, COMMAND_NOTIFY_CANCEL, 0) {
+            log!("[本地通知] 安卓:取消提醒的消息没发出去");
+        }
     }
 }
 
@@ -184,15 +209,16 @@ fn android_notify_dir() -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(base).join("mole_notify"))
 }
 
+/// 写一条预约文件,返回是否写成。
 #[cfg(target_os = "android")]
-fn android_write_notification(delay_secs: f64, body: &str, action: &str) {
+fn android_write_notification(delay_secs: f64, body: &str, action: &str) -> bool {
     use std::sync::atomic::AtomicU32;
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let Some(dir) = android_notify_dir() else {
-        return;
+        return false;
     };
     if std::fs::create_dir_all(&dir).is_err() {
-        return;
+        return false;
     }
     let fire_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -207,9 +233,7 @@ fn android_write_notification(delay_secs: f64, body: &str, action: &str) {
     let tmp = dir.join(format!("{}.tmp", name));
     if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, dir.join(&name)).is_err() {
         log!("[本地通知] 安卓:写预约文件失败");
-        return;
+        return false;
     }
-    // 与 MainActivity.COMMAND_NOTIFY_SCHEDULE 一致。
-    const COMMAND_NOTIFY_SCHEDULE: u32 = 0x8003;
-    unsafe { SDL_AndroidSendMessage(COMMAND_NOTIFY_SCHEDULE, 0) };
+    true
 }

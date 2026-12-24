@@ -166,9 +166,9 @@ fn AudioSessionSetProperty(
             .audio_session
             .audio_session_category = category;
         if category == kAudioSessionCategory_AmbientSound {
-            crate::mole_host::set_audio_category(crate::mole_host::AudioCategory::Ambient);
+            crate::mole_host::set_audio_category(env, crate::mole_host::AudioCategory::Ambient);
         } else if category == kAudioSessionCategory_SoloAmbientSound {
-            crate::mole_host::set_audio_category(crate::mole_host::AudioCategory::SoloAmbient);
+            crate::mole_host::set_audio_category(env, crate::mole_host::AudioCategory::SoloAmbient);
         }
     }
     if in_ID == kAudioSessionProperty_PreferredHardwareSampleRate {
