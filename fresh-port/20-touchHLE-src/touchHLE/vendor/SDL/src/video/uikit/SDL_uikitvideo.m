@@ -218,17 +218,28 @@ UIKit_ComputeViewFrame(SDL_Window *window, UIScreen *screen)
      * This is a workaround until a better solution can be found.
      * https://bugzilla.libsdl.org/show_bug.cgi?id=3505
      * https://bugzilla.libsdl.org/show_bug.cgi?id=3465
-     * https://forums.developer.apple.com/thread/65337 */
-    UIInterfaceOrientation orient = [UIApplication sharedApplication].statusBarOrientation;
-    BOOL landscape = UIInterfaceOrientationIsLandscape(orient);
-    BOOL fullscreen = CGRectEqualToRect(screen.bounds, frame);
+     * https://forums.developer.apple.com/thread/65337
+     *
+     * [MoleWorld 2026-12-24] On iOS 13 and newer the window bounds already match
+     * the interface orientation, so use them as-is (same as upstream commit
+     * 2ee7eb62120b). When built with the iOS 27 SDK, statusBarOrientation is a
+     * no-op that always returns "unknown" on iOS 27, so this workaround treated
+     * a landscape window as portrait and swapped its width and height every
+     * time a keyboard notification arrived (updateKeyboard assigns the result
+     * straight to the view's frame), leaving the game squeezed into the left
+     * part of the screen until the app was restarted. */
+    if (!UIKit_IsSystemVersionAtLeast(13.0)) {
+        UIInterfaceOrientation orient = [UIApplication sharedApplication].statusBarOrientation;
+        BOOL landscape = UIInterfaceOrientationIsLandscape(orient);
+        BOOL fullscreen = CGRectEqualToRect(screen.bounds, frame);
 
-    /* The orientation flip doesn't make sense when the window is smaller
-     * than the screen (iPad Split View, for example). */
-    if (fullscreen && (landscape != (frame.size.width > frame.size.height))) {
-        float height = frame.size.width;
-        frame.size.width = frame.size.height;
-        frame.size.height = height;
+        /* The orientation flip doesn't make sense when the window is smaller
+         * than the screen (iPad Split View, for example). */
+        if (fullscreen && (landscape != (frame.size.width > frame.size.height))) {
+            float height = frame.size.width;
+            frame.size.width = frame.size.height;
+            frame.size.height = height;
+        }
     }
 #endif
 
