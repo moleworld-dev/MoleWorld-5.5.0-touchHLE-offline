@@ -1826,6 +1826,9 @@ impl Window {
                     self.mouse_drag = None;
                     // [2026-10-05 第九轮 R9-B8] 触屏起拖状态同理清掉:之后仍按着的手指移动/抬起按原样下发。
                     self.touch_drag.clear();
+                    // [2026-12-24 第二十轮] 安卓:划掉应用前先尽快存一次档,见 request_local_save_soon。
+                    #[cfg(target_os = "android")]
+                    crate::mole_items::request_local_save_soon();
                     continue;
                 }
                 _ => {}
