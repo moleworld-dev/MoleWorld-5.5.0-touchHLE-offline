@@ -20,6 +20,8 @@ import android.content.ComponentCallbacks2;
 import android.content.pm.ActivityInfo;
 import android.media.AudioManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.inputmethod.InputMethodManager;
@@ -106,7 +108,10 @@ public class MainActivity extends SDLActivity {
     private final AudioManager.OnAudioFocusChangeListener mAudioFocusListener = focusChange -> { };
 
     private void reportOtherAudio() {
+    private final Handler mAudioRecheck = new Handler(Looper.getMainLooper());
+
         if (mBrokenLibraries) {
+        mAudioRecheck.removeCallbacksAndMessages(null);
             return;
         }
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -124,6 +129,24 @@ public class MainActivity extends SDLActivity {
     }
 
     @Override
+    /**
+     * [2026-12-24 第二十轮] 刚离开的那个 App 往往在我们 onResume 之后零点几秒才真正停下声音,所以还在响就再查几次。
+     * 宿主恢复自己的声音之前会等这个结果(mole_host.rs 的 settle_other_audio),之后它不再采信「在响」。
+     */
+    private void reportOtherAudioOnResume() {
+        reportOtherAudio();
+        for (int delay = 150; delay <= 450; delay += 150) {
+            mAudioRecheck.postDelayed(this::recheckOtherAudio, delay);
+        }
+    }
+
+    private void recheckOtherAudio() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (!mBrokenLibraries && am != null && !am.isMusicActive()) {
+            reportOtherAudio();
+        }
+    }
+
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         reportOtherAudio();
@@ -222,7 +245,7 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        reportOtherAudio();
+        reportOtherAudioOnResume();
     }
 
     /** UI 线程:独占 = 申请 AUDIOFOCUS_GAIN(别的 App 暂停,同 iOS SoloAmbient 打断别的音频);混音 = 放掉焦点(两边一起响,同 Ambient)。 */

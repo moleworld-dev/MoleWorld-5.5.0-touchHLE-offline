@@ -38,6 +38,8 @@ fn send_android_message(env: &mut Environment, command: u32, param: i32) -> bool
 static ANDROID_OTHER_AUDIO: AtomicBool = AtomicBool::new(false);
 
 /// 安卓 MainActivity 在 onCreate / onResume 时调用(AudioManager.isMusicActive())。
+/// [2026-12-24 第二十轮] isMusicActive 问的是整机媒体流,不分是哪个 App。自己正在输出时它必然为真,说明不了问题,不采信
+/// (没真正切到后台的 onResume,如通知权限框关掉之后);切到后台时自己的输出已停(见 ui_application::suspend_app),这时才准。
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "C" fn Java_org_touchhle_android_MainActivity_nativeSetOtherAudioPlaying(
@@ -45,7 +47,22 @@ pub extern "C" fn Java_org_touchhle_android_MainActivity_nativeSetOtherAudioPlay
     _class: *mut std::ffi::c_void,
     playing: u8,
 ) {
-    ANDROID_OTHER_AUDIO.store(playing != 0, Ordering::Relaxed);
+    if playing == 0 || !crate::audio::openal::is_outputting() {
+        ANDROID_OTHER_AUDIO.store(playing != 0, Ordering::Relaxed);
+    }
+}
+
+/// [2026-12-24 第二十轮] 从挂起回来、恢复自己的音频输出之前调用。安卓上刚离开的那个 App(刷视频、听语音)往往在我们
+/// onResume 之后零点几秒才真正停下声音,马上问会当成「别人还在放」,背景音乐就不响了。MainActivity 会接着再查几次,这里等它的
+/// 结果,最多 0.6 秒;没有别的声音时不等。
+pub fn settle_other_audio() {
+    #[cfg(target_os = "android")]
+    for _ in 0..12 {
+        if !ANDROID_OTHER_AUDIO.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// 有没有别的 App 在放音频(原版 kAudioSessionProperty_OtherAudioIsPlaying)。桌面平台恒为假。

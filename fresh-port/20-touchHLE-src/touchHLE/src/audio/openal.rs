@@ -13,9 +13,93 @@ pub use al_sys::al_defines::*;
 pub use al_sys::al_types;
 pub use al_sys::alc_defines::*;
 pub use al_sys::alc_types;
-pub use al_sys::{alcCloseDevice, alcGetError, alcGetString, alcOpenDevice};
+pub use al_sys::{alcGetError, alcGetString};
 
 use al_types::*;
+use alc_types::{ALCboolean, ALCchar};
+
+/// [2026-12-24 第二十轮] 所有打开着的宿主播放设备(游戏自己 alcOpenDevice 的,加上 AudioQueue / AVAudioPlayer 共用的那个),
+/// 以及现在是不是整体暂停着。切后台时要把它们一起停掉,见 [pause_all_devices]。
+struct HostDevices {
+    open: Vec<usize>,
+    paused: bool,
+}
+static HOST_DEVICES: std::sync::Mutex<HostDevices> = std::sync::Mutex::new(HostDevices {
+    open: Vec::new(),
+    paused: false,
+});
+
+fn host_devices() -> std::sync::MutexGuard<'static, HostDevices> {
+    HOST_DEVICES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 同 OpenAL 的 `alcOpenDevice`,另外登记设备。
+pub unsafe fn alcOpenDevice(devicename: *const ALCchar) -> *mut ALCdevice {
+    let device = al_sys::alcOpenDevice(devicename);
+    if !device.is_null() {
+        host_devices().open.push(device as usize);
+    }
+    device
+}
+
+/// 同 OpenAL 的 `alcCloseDevice`,另外注销设备。
+pub unsafe fn alcCloseDevice(device: *mut ALCdevice) -> ALCboolean {
+    let res = al_sys::alcCloseDevice(device);
+    if res != ALC_FALSE {
+        host_devices().open.retain(|&d| d != device as usize);
+    }
+    res
+}
+
+/// 停掉全部宿主播放设备(混音线程和系统音频输出都停),音源状态原样冻结;[resume_all_devices] 后从停下的地方接着放。
+/// 效果同 iOS 把后台进程整个冻结。
+pub fn pause_all_devices() {
+    let mut devices = host_devices();
+    if devices.paused {
+        return;
+    }
+    devices.paused = true;
+    for &device in &devices.open {
+        unsafe { al_sys::alcDevicePauseSOFT(device as *mut ALCdevice) };
+    }
+    log!("[音频] 停掉 {} 个播放设备", devices.open.len());
+}
+
+/// 恢复 [pause_all_devices] 停掉的设备。
+pub fn resume_all_devices() {
+    let mut devices = host_devices();
+    if !devices.paused {
+        return;
+    }
+    devices.paused = false;
+    for &device in &devices.open {
+        let device = device as *mut ALCdevice;
+        unsafe {
+            al_sys::alcGetError(device); // 清掉旧错误,下面只看恢复这一步
+            al_sys::alcDeviceResumeSOFT(device);
+            let err = al_sys::alcGetError(device);
+            if err != ALC_NO_ERROR {
+                // 系统音频输出起不来(来电、蓝牙断开等)时 OpenAL Soft 会把设备标成断开,不管的话要重启游戏才有声音。
+                let reopened =
+                    al_sys::alcReopenDeviceSOFT(device, std::ptr::null(), std::ptr::null());
+                log!(
+                    "[音频] 恢复播放设备 {:?} 失败:{:#x};重新打开{}",
+                    device,
+                    err,
+                    if reopened != ALC_FALSE { "成功" } else { "也失败" }
+                );
+            }
+        }
+    }
+    log!("[音频] 恢复 {} 个播放设备", devices.open.len());
+}
+
+/// 现在自己有没有在往系统输出声音(设备开着且没暂停;静音也算在输出)。可从任意线程调用。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn is_outputting() -> bool {
+    let devices = host_devices();
+    !devices.paused && !devices.open.is_empty()
+}
 
 static OPENALMANAGER_INSTANCE_EXISTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -45,7 +129,7 @@ pub struct OpenALContext {
 
 impl OpenALContext {
     pub fn new(_manager: &mut OpenALManager) -> Result<Self, String> {
-        let device = unsafe { al_sys::alcOpenDevice(std::ptr::null()) };
+        let device = unsafe { alcOpenDevice(std::ptr::null()) };
         if device.is_null() {
             return Err("Could not open OpenAL device".to_string());
         }

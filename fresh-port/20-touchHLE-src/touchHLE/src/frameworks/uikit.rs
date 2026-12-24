@@ -379,8 +379,8 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
                     //    模拟器线程停在循环里,不跑 guest、不渲染,不需要额外的 GL 闸门;恢复失败
                     //    (SDL_RENDER_DEVICE_RESET)则存档后退出;
                     // ③ LogoLayer/LoadingScene 场景下不发生命周期回调(原版失活会 exit(0)),只挂起;
-                    // ④ [补完 2026-09-15] 上游说的"音频不暂停":宿主 OpenAL 混音线程不随模拟器线程挂起,
-                    //    挂起前把游戏的 CocosDenshion 静音、回前台再解除(不管发没发回调),循环音效不会在后台一直响。
+                    // ④ 上游说的"音频不暂停":宿主 OpenAL 混音线程不随模拟器线程挂起,挂起前停掉全部播放设备、
+                    //    回前台再恢复(不管发没发回调),循环音效不会在后台一直响。
                     // 挂起期间系统要结束应用(SDL_APP_TERMINATING / SDL_QUIT)→ 走 exit,先发失活 + 终止落盘。
                     // 流程、四个回调的反汇编依据与取舍见 ui_application::suspend_app。
                     log!("Handling app-will-resign-active event: suspending until foreground.");

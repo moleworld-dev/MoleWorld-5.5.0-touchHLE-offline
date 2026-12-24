@@ -781,8 +781,8 @@ fn background_callbacks_enabled() -> bool {
 ///   恢复失败、GL 资源全失效):走 [exit](会再发一次失活并发 applicationWillTerminate:,saveToLocal: 幂等),
 ///   不在失效的 GL 上下文上继续跑。
 /// - touchHLE 的 guest 线程在同一个宿主线程上协作调度,挂在这里时其它 guest 线程也一起停住。
-/// - [补完 2026-09-15] 宿主 OpenAL 混音线程不会跟着停:发完回调后(不管发没发)把游戏音频静音,回前台先解除
-///   再发进前台/激活回调,见 [mute_game_audio_for_suspend]。
+/// - 宿主 OpenAL 混音线程不会跟着停:发完回调后(不管发没发)停掉全部播放设备,回前台先恢复再发进前台/激活回调
+///   (2026-09-15 起是用 CDAudioManager 静音,2026-12-24 第二十轮改成真正停设备,见 [crate::audio::openal::pause_all_devices])。
 pub(super) fn suspend_app(env: &mut Environment, end: crate::window::SuspendEnd, reason: &str) {
     use crate::window::SuspendOutcome;
 
@@ -832,10 +832,11 @@ pub(super) fn suspend_app(env: &mut Environment, end: crate::window::SuspendEnd,
     if send_background {
         send_did_enter_background(env, ui_application);
     }
-    // [补完 2026-09-15] 不管上面发没发回调,挂起前都把游戏音频静音(宿主 OpenAL 混音线程不随模拟器线程挂起,
-    // 循环音效会在后台一直响),见 mute_game_audio_for_suspend。放在回调之后:失活通知里 CDAudioManager
-    // 先按原版停背景音乐。
-    let muted_audio = mute_game_audio_for_suspend(env, ui_application);
+    // 不管上面发没发回调,挂起前都停掉宿主音频输出:混音线程不随模拟器线程挂起,不停的话循环音效(游戏里至少 9 处
+    // -[GameSoundManager playSound:loop:] 传 loop=YES)会在后台一直响。放在回调之后:失活通知里 CDAudioManager 先按原版停背景音乐。
+    // [2026-12-24 第二十轮] 以前是静音,输出其实还开着:后台一直耗电;安卓回前台时 isMusicActive 问的是整机媒体流,会把自己这路
+    // 算进去,误以为别的 App 在放音乐,游戏就按原版逻辑让出背景音乐、只剩音效。
+    crate::audio::openal::pause_all_devices();
 
     // ③ 挂起:必须在主栈上跑(Android 的 SDL poll 会走 JNI,见 on_parent_stack_in_coroutine)。
     let outcome = env
@@ -850,11 +851,10 @@ pub(super) fn suspend_app(env: &mut Environment, end: crate::window::SuspendEnd,
                 send_background,
                 send_resign
             );
-            // [补完 2026-09-15] 先解除挂起时加的静音,再发进前台/激活回调(CDAudioManager 在激活通知里按原版
-            // 恢复背景音乐)。Terminate / RenderDeviceLost 分支不解除:马上退出,且 GameSettings saveSettings
-            // (@0x185914)不读静音状态(游戏里 `mute` 选择子只有广告 SDK 的 IMMediaManager/IMMraidVideoPlayer 在用),
-            // 不会把静音存进设置。
-            unmute_game_audio_after_suspend(env, muted_audio);
+            // 趁自己的输出还停着,先看清别的 App 是不是真的在放音乐;再恢复输出、发进前台/激活回调(CDAudioManager 在激活通知里
+            // 按原版恢复背景音乐)。Terminate / RenderDeviceLost 分支马上退出,不用恢复。
+            crate::mole_host::settle_other_audio();
+            crate::audio::openal::resume_all_devices();
             if send_background {
                 send_will_enter_foreground(env, ui_application);
             }
@@ -918,84 +918,6 @@ fn send_will_enter_foreground(env: &mut Environment, ui_application: id) {
     () = msg![env; center postNotificationName:notif_name object:ui_application userInfo:nil];
 
     let _: () = msg![env; pool drain];
-}
-
-/// [补完 2026-09-15] 切后台挂起期间把游戏音频静音;返回自己加了静音的 CDAudioManager,回前台时交给
-/// [unmute_game_audio_after_suspend] 解除。没有动静音(不是本游戏 / 音频管理器未初始化 / 本来就静音)返回 None。
-///
-/// 根因:以前 Android 切后台直接退出,没有这个问题;改成挂起后,模拟器线程停住,但宿主 OpenAL Soft 的混音线程照跑
-/// (Android 上它直连 OpenSLES,不走 SDL 音频;SDL 暂停时的 pauseAudio 只停 SDL 自己打开的设备),正在播放的
-/// AL_LOOPING 音效会在后台一直响到用户回来。原版 CDAudioManager 的失活通知(-[GameSoundManager asynchronousSetup]
-/// 在 0x152fe 设 kAMRBStopPlay)只停 CDLongAudioSource(背景音乐),不停 CDSoundEngine 的 OpenAL 音效源;游戏里
-/// 至少 9 处 -[GameSoundManager playSound:loop:] 传 loop=YES(如 0xb3f52、0x14e68c、0x16a8cc 处 movs r3, #1)。
-/// LogoLayer/LoadingScene 下连失活通知都不发。
-///
-/// 做法:本包拿不到宿主侧的 OpenAL 设备(设备表是 frameworks/openal.rs 私有的,也没有 ALC_SOFT_pause_device 绑定),
-/// 退而用游戏自带的 CocosDenshion 静音:-[CDAudioManager setMute:YES](@0x2fcdfc,_mute 相同则直接返回;否则
-/// [soundEngine setMute:] 记下 masterGain 到 _preMuteGain 后 alListenerf(AL_GAIN, 0),并把 audioSourceChannels 里
-/// 每个 CDLongAudioSource 设为静音),回来时 setMute:NO 按 _preMuteGain 恢复。真机进后台是整个进程被冻结、回来后
-/// 循环音效接着响;这里静音期间音源静默地继续推进,听感上等价。更彻底的做法是在音频模块补
-/// alcDevicePauseSOFT / alcDeviceResumeSOFT 暂停 touchHLE 打开的全部 OpenAL 设备(连混音与 OpenSLES 输出一起停,
-/// 也覆盖不走 CocosDenshion 的声音),补上后这里可以换成调用它。
-///
-/// 取舍:
-/// - 只在应用委托是 iMoleVillageAppDelegate 时做(本游戏的类一定存在,不给别的应用造假类)。
-/// - 只在 +[CDAudioManager sharedManagerState](@0x2fc620)== kAMStateInitialised(2,+sharedManager 建好后在
-///   @0x2fc592 写入)时才碰:未初始化时 +sharedManager 会当场 alloc/init:(@0x2fc54e)建音频管理器,
-///   不能在挂起时顺手初始化。CDSoundEngine 的 OpenAL 上下文若没建成,alListenerf 在 touchHLE 里只记日志跳过。
-/// - 挂起前游戏已经静音就不动,回来也不解除;回来时只解除自己加的静音。
-/// - 调用上下文与 suspend_app 相同(run loop 顶部的 handle_events),可以发 msg_send;都是游戏自己实现的方法。
-fn mute_game_audio_for_suspend(env: &mut Environment, ui_application: id) -> Option<id> {
-    if ui_application == nil || env.is_app_picker {
-        return None;
-    }
-    let delegate: id = msg![env; ui_application delegate];
-    if delegate == nil {
-        return None;
-    }
-    let delegate_class = ObjC::read_isa(delegate, &env.mem);
-    if delegate_class == nil
-        || env.objc.try_get_class_name(delegate_class) != Some("iMoleVillageAppDelegate")
-    {
-        return None;
-    }
-    let manager_class = env.objc.get_known_class("CDAudioManager", &mut env.mem);
-    // tAudioManagerState:0 未初始化 / 1 初始化中 / 2 已初始化。
-    let state: i32 = msg![env; manager_class sharedManagerState];
-    if state != 2 {
-        log!(
-            "[生命周期] CDAudioManager 尚未初始化完成(sharedManagerState={}),挂起期间不处理游戏音频",
-            state
-        );
-        return None;
-    }
-    let manager: id = msg![env; manager_class sharedManager];
-    if manager == nil {
-        return None;
-    }
-    let already_muted: bool = msg![env; manager mute];
-    if already_muted {
-        log!("[生命周期] 游戏音频挂起前已是静音,挂起期间不改动");
-        return None;
-    }
-    () = msg![env; manager setMute:true];
-    log!("[生命周期] 挂起期间静音游戏音频([CDAudioManager setMute:YES]),循环音效不会在后台一直响");
-    Some(manager)
-}
-
-/// [补完 2026-09-15] 回前台时解除 [mute_game_audio_for_suspend] 加的静音(`manager` 为 None 表示没加过,什么都不做)。
-/// 挂起期间不跑 guest,静音状态不会被游戏改掉;保险起见仍先确认还是静音再解除。
-fn unmute_game_audio_after_suspend(env: &mut Environment, manager: Option<id>) {
-    let Some(manager) = manager else {
-        return;
-    };
-    let still_muted: bool = msg![env; manager mute];
-    if !still_muted {
-        log!("[生命周期] 回到前台时游戏音频已不是静音,不再解除");
-        return;
-    }
-    () = msg![env; manager setMute:false];
-    log!("[生命周期] 回到前台,解除挂起时加的静音([CDAudioManager setMute:NO])");
 }
 
 /// [扫描修 2026-09-15] 复刻原版失活回调开头的两道判断(@0xfe90 isKindOfClass:LogoLayer、
