@@ -8784,7 +8784,10 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         || (class == "MiniGameManager"
             && matches!(
                 sel,
-                "startMiniGame:playType:callbackTarget:select:" | "endMiniGame" | "onGetDivineDataListFailed"
+                "startMiniGame:playType:callbackTarget:select:"
+                    | "endMiniGame"
+                    | "onGetDivineDataListFailed"
+                    | "onGetDivineDataListFinished"
             ))
         // [扫描修 2026-09-15] 集成:新模块各自的粗筛(各模块保证只做字符串比较,足够廉价)。
         || crate::mole_dev::wants(class, sel)
@@ -10796,6 +10799,17 @@ fn island_apply_min_zoom(env: &mut Environment) {
 /// 只剩帧率那么多,快划更容易漏切。小游戏里恢复成合并之前(1.0.1)的逐条下发。
 pub static MINI_GAME_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// [2026-12-24 第二十轮] 占卜的奖池已经取到(onGetDivineDataListFinished 之后),直到下一次进占卜屋。
+///
+/// 原版缺口:-[MiniGameManager enterMiniGame:stage:]@0xf41ba 进占卜屋时排一个 8 秒的取奖池超时
+/// (onGetDivineDataListFailed),奖池取到后不注销,退出占卜屋也不注销,到点照样执行 0xf4a4c setGameMode:1 与
+/// 0xf4a66 setIsInteractEnabled:1。两个后果:
+/// - 占卜途中模式从 5(小游戏)变成 1(普通),枯萎弹窗 -[WiltWarningLayer open](只在模式 1 时弹)盖到占卜画面上;没关掉它
+///   就点「拿走所有奖励」,Porter 见有弹层拒绝上手,奖品一件都摆不出来,全丢;
+/// - 进门又马上退出、8 秒内开始搬动别的建筑,模式从 2(移动)变成 1,确认按钮走成「新建」,旁边多出一座。
+/// 奖池已到时吞掉这两次改状态;超时回调里的自我注销、收起转圈照常;奖池真没到时标志为假,原版的超时恢复不变。
+static DIVINE_LIST_OK: AtomicBool = AtomicBool::new(false);
+
 fn mini_game_edge_gestures(starting: bool) {
     MINI_GAME_ACTIVE.store(starting, O);
     #[cfg(target_os = "ios")]
@@ -10815,6 +10829,12 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     if class == "MiniGameManager" {
         if sel == "startMiniGame:playType:callbackTarget:select:" {
             mini_game_edge_gestures(true);
+            // 7 = 占卜(见 DIVINE_LIST_OK)。别的小游戏不清:刚离开占卜屋时那个超时可能还没到点。
+            if env.cpu.regs()[2] == 7 {
+                DIVINE_LIST_OK.store(false, O);
+            }
+        } else if sel == "onGetDivineDataListFinished" {
+            DIVINE_LIST_OK.store(true, O);
         } else if sel == "endMiniGame" {
             mini_game_edge_gestures(false);
         } else if sel == "onGetDivineDataListFailed" {
@@ -10839,6 +10859,40 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
         && env.cpu.regs()[14] & !1u32 == 0xf44b2
     {
         mini_game_edge_gestures(false);
+    }
+    // [2026-12-24 第二十轮] 奖池已到,吞掉没注销的占卜超时定时器改的两处状态(见 DIVINE_LIST_OK)。
+    if class == "GameManager" && DIVINE_LIST_OK.load(O) {
+        let lr = env.cpu.regs()[14] & !1u32;
+        if (sel == "setGameMode:" && lr == 0xf4a50)
+            || (sel == "setIsInteractEnabled:" && lr == 0xf4a6a)
+        {
+            log!("[占卜] 奖池已取到,忽略 8 秒超时回调的 {}", sel);
+            return true;
+        }
+    }
+    // [2026-12-24 第二十轮] 占卜一次抽到多件物品时逐件摆放。-[VillageMenuLayer onAddAllDivineGifts]@0x62cd4 把当前这件
+    // 交给 Porter 后先 removeObjectAtIndex:(0x62e6a,数组是奖品唯一的持有者,当场释放),再向它要编号去问
+    // canBeEditedObject:(0x62e9a),是就停下等玩家确认,确认后才接下一件。iOS 上刚释放的内存内容还在,读得到编号;
+    // touchHLE 释放即清零,对象变成空、编号读成 0,canBeEditedObject:0 返回否,原版以为这件不用摆,马上接着取下一件:
+    // 前一件被顶掉,成了染红、点不动、不进存档的残影。这里把编号换回同一方法 0x62d7a 已记下的 cuObjectId_。
+    // Porter 手上确实有东西才换:有弹层时上手会被拒绝,仍答「是」就会永远等一个不存在的确认。
+    if class == "ObjectManager" && sel == "canBeEditedObject:" {
+        let (this, id, lr) = {
+            let r = env.cpu.regs();
+            (r[4], r[2], r[14] & !1u32)
+        };
+        if lr == 0x62e9e && id == 0 {
+            let holding = peek_u32(env, 0xb40968)
+                .filter(|&porter| porter != 0)
+                .and_then(|porter| peek_ivar(env, porter, 0xb03284))
+                .is_some_and(|sprite| sprite != 0);
+            let current = peek_ivar(env, this, 0xb035a8).unwrap_or(0);
+            log!("[占卜] 逐件摆放:当前物件 {},Porter 已拿起:{}", current, holding);
+            if holding {
+                env.cpu.regs_mut()[2] = current;
+            }
+        }
+        return false;
     }
     if (class == "Porter" || class == "NewScenePorter")
         && (sel == "touchBegan:" || sel == "touchMove:" || sel == "touchEnd:")
