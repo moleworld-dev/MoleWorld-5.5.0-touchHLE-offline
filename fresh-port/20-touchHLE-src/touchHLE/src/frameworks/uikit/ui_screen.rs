@@ -51,6 +51,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     // While Apple's documentation says this changes with the interface
     // orientation, https://useyourloaf.com/blog/uiscreen-bounds-in-ios-8/ says
     // ths wasn't the case prior to iOS 8.
+    // [2026-12-24 第二十轮] 游戏从这里拿到尺寸后布局就定了,之后画布再变也不改逻辑屏(见 window.rs)。
+    crate::window::mark_screen_size_used();
     let (width, height) = env.window().device_family().portrait_size();
     CGRect {
         origin: CGPoint { x: 0.0, y: 0.0 },

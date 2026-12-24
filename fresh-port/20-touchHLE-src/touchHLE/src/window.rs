@@ -53,7 +53,7 @@ impl DeviceFamily {
             return sz;
         }
         // [MoleWorld 智能分辨率] 第二层:--fill-screen 时由 Window::new 按目标屏宽高比自动算的 guest 逻辑屏。
-        if let Some(&sz) = AUTO_PORTRAIT.get() {
+        if let Some(sz) = auto_portrait() {
             return sz;
         }
         match self {
@@ -63,9 +63,74 @@ impl DeviceFamily {
     }
 }
 
-/// [MoleWorld 智能分辨率] 自动适配(--fill-screen)时,Window::new 按目标屏宽高比
-/// 算好的 guest portrait 逻辑屏。
-static AUTO_PORTRAIT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+/// [MoleWorld 智能分辨率] 自动适配(--fill-screen)时按屏幕宽高比算好的 guest portrait 逻辑屏:(短 << 32) | 长,0 = 没有。
+/// [2026-12-24 第二十轮] 从「启动时算一次」改成可更新:手机、平板的画布由系统定,建窗之后还可能变(先竖后横、信箱窗口、
+/// 分屏),见 [Window::fit_logical_screen_to_canvas]。
+static AUTO_PORTRAIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn auto_portrait() -> Option<(u32, u32)> {
+    match AUTO_PORTRAIT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        v => Some(((v >> 32) as u32, v as u32)),
+    }
+}
+
+/// 按 `width`×`height`(像素或点都行,只看比例)算自动铺屏的逻辑屏并存下。
+fn set_auto_portrait(device_family: DeviceFamily, width: u32, height: u32, source: &str) {
+    let (long, short) = (width.max(height), width.min(height));
+    if short == 0 {
+        return;
+    }
+    let base_short = match device_family {
+        DeviceFamily::iPad => 768u32,
+        DeviceFamily::iPhone => 320u32,
+    };
+    let (pw, ph) = compute_fill_portrait(base_short, long, short);
+    let packed = (u64::from(pw) << 32) | u64::from(ph);
+    AUTO_PORTRAIT.store(packed, std::sync::atomic::Ordering::Relaxed);
+    log!(
+        "[MOLE-RES] 自动铺屏适配:{} {}x{} → guest 逻辑屏 portrait={}x{}(landscape={}x{}, 比例上限={:.3})",
+        source, width, height, pw, ph, ph, pw, fill_max_aspect()
+    );
+}
+
+/// 游戏已经读过屏幕尺寸(-[UIScreen bounds]):之后 cocos2d 按它定死 winSize 和所有布局,逻辑屏不能再悄悄换。
+static SCREEN_SIZE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn mark_screen_size_used() {
+    SCREEN_SIZE_USED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 只用于桌面测试:MOLE_TEST_CANVAS=宽x高 → 窗口按这个大小建,画面与触摸走手机、平板那套(见 [system_sized_canvas]),
+/// 截帧截整块画布。用来在电脑上逐个验证各机型的屏幕比例。
+fn test_canvas() -> Option<(u32, u32)> {
+    static V: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return None;
+        }
+        let v = std::env::var("MOLE_TEST_CANVAS").ok()?;
+        let (w, h) = v.split_once('x')?;
+        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    })
+}
+pub fn test_canvas_active() -> bool {
+    test_canvas().is_some()
+}
+
+/// 手机、平板:画布就是系统给这个应用的整块屏幕或窗口,比例由系统说了算(折叠屏开合、分屏、小窗、iPad 窗口),
+/// 不像桌面窗口是玩家自己拖出来的,所以比例对不上时不能拉伸变形。
+fn system_sized_canvas() -> bool {
+    cfg!(any(target_os = "ios", target_os = "android")) || test_canvas_active()
+}
+
+/// 手机、平板上画布比例与游戏逻辑比例相差在此以内仍然拉伸铺满,超出才等比居中加补边。
+/// [2026-10-24 真机反馈] iPhone Duo 开合只差约 2.3%,拉伸后肉眼几乎看不出,远比两条灰边顺眼(用户明确不要灰边)。
+const CANVAS_STRETCH_TOLERANCE: f32 = 0.03;
+
+/// 手机、平板铺屏模式:画布比例偏离逻辑比例而改为等比放置时(见 [Window::viewport]),present 给空出来的边做环境补边。
+pub fn canvas_letterbox_active() -> bool {
+    system_sized_canvas() && custom_guest_size_active()
+}
 
 /// [MoleWorld 智能分辨率] CLI `--logical-size=WxH` 显式指定的 guest portrait 逻辑屏(点,已归一
 /// 成 portrait=(短,长))。优先级高于 --fill-screen 自动算的尺寸。由 [apply_cli_resolution] 写入。
@@ -204,7 +269,7 @@ fn fit_window_into_usable_area(video_ctx: &sdl2::VideoSubsystem, window: &mut sd
 /// [Window::viewport] 据此:定制时走【等比缩放】(不变形,且 guest 比例≈屏比例故无黑边);默认
 /// (无定制)保持窗口模式自由拉伸铺满(零回归)。
 fn custom_guest_size_active() -> bool {
-    guest_portrait_override().is_some() || AUTO_PORTRAIT.get().is_some()
+    guest_portrait_override().is_some() || auto_portrait().is_some()
 }
 
 /// [MoleWorld 宽屏] 当前 guest 逻辑屏是否比 4:3 更宽(landscape 宽 > 1024)。
@@ -213,7 +278,7 @@ fn custom_guest_size_active() -> bool {
 /// = 4:3 → false → 不重定向,零回归。
 pub fn is_widescreen() -> bool {
     let (_w, h) = guest_portrait_override()
-        .or_else(|| AUTO_PORTRAIT.get().copied())
+        .or_else(auto_portrait)
         .unwrap_or((0, 0));
     h > 1024
 }
@@ -1159,20 +1224,11 @@ impl Window {
             );
             #[cfg(not(target_os = "ios"))]
             let scene_size: Option<(u32, u32)> = None;
-            if let Some((dw, dh)) = scene_size.or_else(|| video_ctx.display_bounds(0).ok().map(|db| db.size())) {
-                let (long, short) = if dw >= dh { (dw, dh) } else { (dh, dw) };
-                if short > 0 {
-                    let base_short = match device_family {
-                        DeviceFamily::iPad => 768u32,
-                        DeviceFamily::iPhone => 320u32,
-                    };
-                    let (pw, ph) = compute_fill_portrait(base_short, long, short);
-                    let _ = AUTO_PORTRAIT.set((pw, ph));
-                    log!(
-                        "[MOLE-RES] 自动铺屏适配:屏 {}x{} → guest 逻辑屏 portrait={}x{}(landscape={}x{}, 比例上限={:.3})",
-                        dw, dh, pw, ph, ph, pw, fill_max_aspect()
-                    );
-                }
+            if let Some((dw, dh)) = scene_size
+                .or_else(test_canvas)
+                .or_else(|| video_ctx.display_bounds(0).ok().map(|db| db.size()))
+            {
+                set_auto_portrait(device_family, dw, dh, "屏");
             }
         }
 
@@ -1197,10 +1253,9 @@ impl Window {
                 log!("[MOLE-RES] HiDPI 开启(allow_highdpi):drawable=设备原生像素");
             }
             let built = wb.build().unwrap();
-            // [2026-10-06 第九轮 R9-B4 第一步:诊断] 安卓铺满时逻辑屏比例(AUTO_PORTRAIT)按 display_bounds(0) = 整块物理屏
-            // (SDLSurface getRealMetrics)算;带刘海/挖孔的手机若系统让开刘海,实际画布更窄,而定制逻辑屏时 viewport 直接铺满
-            // drawable、不做等比,画面会横向压扁「让位宽 / 屏宽」。是否让位因机型与 ROM 设置而异,先只记一行三组尺寸,
-            // 请刘海屏玩家回传 touchHLE_log.txt 确认后再改成按画布尺寸算。不改任何行为。
+            // [2026-10-06 第九轮 R9-B4] 记一行物理屏与画布尺寸。玩家日志证实多台手机的画布比物理屏窄约 3.8%(系统让开挖孔),
+            // [2026-12-24 第二十轮] 所以画面改成伸进挖孔一侧铺满(MainActivity.extendIntoCutout),逻辑屏改按画布算
+            // (建好 Window 之后的 fit_logical_screen_to_canvas):仍被系统让位、信箱窗口、分屏启动时也不变形。
             #[cfg(target_os = "android")]
             {
                 let phys = screen_size;
@@ -1217,7 +1272,7 @@ impl Window {
                     "[MOLE-RES] 安卓 物理屏 {}x{},画布 window.size() {}x{} / drawable_size() {}x{};物理屏宽高比 ÷ 画布宽高比 = {:.4}{}",
                     phys.0, phys.1, win.0, win.1, draw.0, draw.1, squash,
                     if (squash - 1.0).abs() > 0.005 {
-                        "(画布比物理屏窄:铺满时横向会压扁这个比例,刘海让位?请回传本日志)"
+                        "(系统没把整块屏给我们:刘海让位、信箱窗口或分屏)"
                     } else {
                         ""
                     }
@@ -1234,8 +1289,8 @@ impl Window {
                 .unwrap();
             window
         } else {
-            let (width, height) =
-                size_for_orientation(device_family, device_orientation, scale_hack);
+            let (width, height) = test_canvas()
+                .unwrap_or_else(|| size_for_orientation(device_family, device_orientation, scale_hack));
             // [MoleWorld] 窗口可自由改变大小、拉伸适配屏幕(用户要求)。.resizable()
             // 开放拖拽缩放;set_minimum_size 防止缩到 0。画面缩放在 viewport() 里按窗口
             // 实际 drawable_size 算(自由拉伸铺满),触摸映射沿用 viewport() 自动跟随。
@@ -1383,6 +1438,7 @@ impl Window {
         // [2026-10-24] 起拖阈值要等 GL 视图建好再算:iOS 上建窗后、GL 上下文创建前 SDL_GL_GetDrawableSize 返回的是【点】
         // (iPhone 17 Pro 为 874×402),按像素 DPI 一除阈值被放大 3 倍、一律截到上限 24 点;此时才是原生像素(2622×1206)。
         window.refresh_touch_drag_slop();
+        window.fit_logical_screen_to_canvas();
 
         if window.splash_image.is_some() {
             window.display_splash();
@@ -1719,7 +1775,8 @@ impl Window {
                     self.refresh_touch_drag_slop();
                     // [2026-10-29] 手机上记一笔画布尺寸变化(iPhone Duo 展开/合上、安卓折叠屏开合),真机排查开合问题时能对上时间点。
                     // SizeChanged 与 Resized 常成对到达,同一尺寸只记一次。
-                    if cfg!(any(target_os = "ios", target_os = "android")) {
+                    if system_sized_canvas() {
+                        self.fit_logical_screen_to_canvas();
                         self.log_canvas_size_change();
                     }
                     // 仅显式 --lock-aspect(且非全屏)才 set_size 锁窗口比例。
@@ -3258,6 +3315,37 @@ impl Window {
         );
     }
 
+    /// [2026-12-24 第二十轮] 手机、平板自动铺屏:逻辑屏按画布(系统实际给这个应用的大小)的比例算,而不是按整块物理屏。
+    /// 两者不一致的情形:系统让开刘海、安卓大屏把横屏应用放进信箱窗口、分屏或小窗里启动、先建竖屏画布再转横。
+    /// 建窗后调一次,游戏读到屏幕尺寸之前画布再变就再调;读过之后布局已定,只由 [Self::viewport] 等比居中补边。
+    fn fit_logical_screen_to_canvas(&self) {
+        if !system_sized_canvas()
+            || !fill_screen_requested()
+            || guest_portrait_override().is_some()
+            || SCREEN_SIZE_USED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        let Some((short, long)) = auto_portrait() else {
+            return;
+        };
+        let (dw, dh) = self.window.drawable_size();
+        if dw == 0 || dh == 0 {
+            return;
+        }
+        // 点与像素换算的零头(不到 0.5%)不算变化。
+        let canvas = (dw.max(dh) as f32 / dw.min(dh) as f32).clamp(4.0 / 3.0, fill_max_aspect());
+        if (canvas / (long as f32 / short as f32) - 1.0).abs() > 0.005 {
+            set_auto_portrait(self.device_family, dw, dh, "画布");
+        }
+    }
+
+    /// 只用于桌面测试(MOLE_TEST_CANVAS):运行中改画布大小,模拟折叠屏开合、分屏、iPad 窗口缩放。要在宿主主栈上调用。
+    pub fn resize_test_canvas(&mut self, width: u32, height: u32) -> bool {
+        assert!(self.on_main_stack);
+        test_canvas_active() && self.window.set_size(width, height).is_ok()
+    }
+
     pub fn drawable_size(&self) -> (u32, u32) {
         self.window.drawable_size()
     }
@@ -3282,17 +3370,25 @@ impl Window {
         //       这是用户要的「无级调节、无黑边、不拉伸」:拖窗口=无级改大小、恒填满;换比例需重启由
         //       --fill-screen 按新屏重算(cocos2d-iphone v1 无 reshape 派发,不能运行时改 guest 逻辑屏重排)。
         // 仅【全屏/rotatable-fullscreen 且非定制尺寸】才落到下面的等比 letterbox(原生行为,不回归)。
+        // ★以上只说桌面窗口。手机、平板的画布大小由系统决定:折叠屏开合、分屏、小窗、iPad 窗口、比 4:3 还方的内屏(逻辑屏
+        //   夹在 4:3)都会让画布比例偏离逻辑比例,一律铺满就变形(近方形内屏纵向拉长一到两成,外屏启动后展开拉长约一倍)。
+        //   所以相差 3% 以内才铺满,再大就等比居中,空边由 present 用画面延伸补上(canvas_letterbox_active)。
         // [MoleWorld 智能分辨率]「4:3 完美模式」--ambient-fill(仅对非定制尺寸=原生 4:3 生效):强制
         // 走下面的等比 letterbox(不 free-stretch),这样窗口/全屏下 4:3 都居中不变形、露出 letterbox
         // 空白供 present 做环境补边。定制尺寸(--fill-screen)永不 ambient(它本就铺满无空白)。
+        let app_aspect = app_width as f32 / app_height as f32;
+        let screen_aspect = screen_width as f32 / screen_height as f32;
         let custom = custom_guest_size_active();
         let ambient = ambient_fill_active() && !custom;
-        if ((!self.fullscreen && !Self::rotatable_fullscreen()) || custom) && !ambient {
+        let free_stretch = if system_sized_canvas() {
+            custom && (screen_aspect / app_aspect - 1.0).abs() <= CANVAS_STRETCH_TOLERANCE
+        } else {
+            custom || !self.fullscreen
+        };
+        if free_stretch && !ambient {
             return (0, 0, screen_width, screen_height);
         }
 
-        let app_aspect = app_width as f32 / app_height as f32;
-        let screen_aspect = screen_width as f32 / screen_height as f32;
         let (scaled_width, scaled_height) = if app_aspect < screen_aspect {
             (
                 (screen_height as f32 * app_aspect).round() as u32,

@@ -38,6 +38,104 @@ impl FpsCounter {
     }
 }
 
+/// 等比居中时空边的底图(见 [draw_backdrop])。纹理名只在创建它的 GL 上下文里有效,按上下文各存一份。
+struct Backdrop {
+    context: usize,
+    /// 缩小过程中转用
+    work: gles11::types::GLuint,
+    /// 缩好的小图
+    small: gles11::types::GLuint,
+    frames: u32,
+}
+static BACKDROPS: std::sync::Mutex<Vec<Backdrop>> = std::sync::Mutex::new(Vec::new());
+
+/// [2026-12-24 第二十轮] 等比居中时空出来的边:把画面缩到很小再放大铺满并压暗,垫在正片下面,看上去是一片柔和的颜色。
+/// 以前直接拿整幅画面拉伸垫底,头像牌、「建造」「好友」会在空边里再出现一份暗影,像残影,还会引人去点。
+/// 小图每 4 帧更新一次并与上一份混合:不闪,移动端也不用每帧多次回读画布。
+///
+/// 进入时:源画面绑定在 `GL_TEXTURE_2D`,顶点数组是全屏四边形,纹理坐标与纹理矩阵已按正片(含旋转)设好,矩阵模式为
+/// `GL_TEXTURE`。离开时:源画面重新绑定;纹理坐标、纹理矩阵、视口由调用方改回去。
+unsafe fn draw_backdrop(gles: &mut dyn GLES, full_size: (u32, u32)) {
+    use gles11::types::*;
+
+    const UPDATE_INTERVAL: u32 = 4;
+    const FIRST: GLsizei = 128;
+    const SMALL: GLsizei = 32;
+    // 与 present_frame 的全屏四边形逐顶点对应、不带旋转的纹理坐标
+    let tex_coords: [f32; 12] = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+    let mut source: GLint = 0;
+    gles.GetIntegerv(gles11::TEXTURE_BINDING_2D, &mut source);
+    let mut env_mode: GLint = 0;
+    gles.GetTexEnviv(gles11::TEXTURE_ENV, gles11::TEXTURE_ENV_MODE, &mut env_mode);
+
+    let context = sdl2::sys::SDL_GL_GetCurrentContext() as usize;
+    let mut all = BACKDROPS.lock().unwrap_or_else(|p| p.into_inner());
+    let known = all.iter().position(|b| b.context == context);
+    let fresh = known.is_none();
+    let index = known.unwrap_or_else(|| {
+        let mut names: [GLuint; 2] = [0; 2];
+        gles.GenTextures(2, names.as_mut_ptr());
+        for name in names {
+            gles.BindTexture(gles11::TEXTURE_2D, name);
+            for (parameter, value) in [
+                (gles11::TEXTURE_MIN_FILTER, gles11::LINEAR),
+                (gles11::TEXTURE_MAG_FILTER, gles11::LINEAR),
+                (gles11::TEXTURE_WRAP_S, gles11::CLAMP_TO_EDGE),
+                (gles11::TEXTURE_WRAP_T, gles11::CLAMP_TO_EDGE),
+            ] {
+                gles.TexParameteri(gles11::TEXTURE_2D, parameter, value as _);
+            }
+        }
+        gles.BindTexture(gles11::TEXTURE_2D, source as _);
+        all.push(Backdrop {
+            context,
+            work: names[0],
+            small: names[1],
+            frames: 0,
+        });
+        all.len() - 1
+    });
+    let backdrop = &mut all[index];
+    let update = backdrop.frames % UPDATE_INTERVAL == 0;
+    backdrop.frames = backdrop.frames.wrapping_add(1);
+
+    // 在画布左下角画成 size×size,再拷进 texture(画面随后会被铺底和正片盖住)
+    let shrink_into = |gles: &mut dyn GLES, texture: GLuint, size: GLsizei| {
+        gles.Viewport(0, 0, size, size);
+        gles.DrawArrays(gles11::TRIANGLES, 0, 6);
+        gles.BindTexture(gles11::TEXTURE_2D, texture);
+        gles.CopyTexImage2D(gles11::TEXTURE_2D, 0, gles11::RGB as _, 0, 0, size, size, 0);
+    };
+    if update {
+        shrink_into(gles, backdrop.work, FIRST);
+    }
+    gles.TexCoordPointer(2, gles11::FLOAT, 0, tex_coords.as_ptr() as *const GLvoid);
+    gles.LoadIdentity();
+    gles.TexEnvi(gles11::TEXTURE_ENV, gles11::TEXTURE_ENV_MODE, gles11::MODULATE as _);
+    if update {
+        shrink_into(gles, backdrop.work, SMALL);
+        if !fresh {
+            gles.BindTexture(gles11::TEXTURE_2D, backdrop.small);
+            gles.DrawArrays(gles11::TRIANGLES, 0, 6);
+            gles.BindTexture(gles11::TEXTURE_2D, backdrop.work);
+            gles.Enable(gles11::BLEND);
+            gles.BlendFunc(gles11::SRC_ALPHA, gles11::ONE_MINUS_SRC_ALPHA);
+            gles.Color4f(1.0, 1.0, 1.0, 0.35);
+        }
+        shrink_into(gles, backdrop.small, SMALL);
+        gles.Disable(gles11::BLEND);
+    }
+    gles.BindTexture(gles11::TEXTURE_2D, backdrop.small);
+    gles.Color4f(0.6, 0.6, 0.6, 1.0);
+    gles.Viewport(0, 0, full_size.0 as _, full_size.1 as _);
+    gles.DrawArrays(gles11::TRIANGLES, 0, 6);
+
+    gles.Color4f(1.0, 1.0, 1.0, 1.0);
+    gles.TexEnvi(gles11::TEXTURE_ENV, gles11::TEXTURE_ENV_MODE, env_mode);
+    gles.BindTexture(gles11::TEXTURE_2D, source as _);
+}
+
 /// Present the the latest frame (e.g. the app's splash screen or rendering
 /// output), provided as a texture bound to `GL_TEXTURE_2D`, by drawing it on
 /// the window. It may be rotated, scaled and/or letterboxed as necessary. The
@@ -48,7 +146,7 @@ pub unsafe fn present_frame(
     gles: &mut dyn GLES,
     viewport: (u32, u32, u32, u32),
     // [MoleWorld 智能分辨率] 完整 drawable 尺寸(窗口全区)。当 --ambient-fill 且 viewport 小于它
-    // (等比居中留 letterbox)时,空白处用【画面拉伸+压暗】填充代替黑边。传 viewport 的宽高即等于
+    // (等比居中留 letterbox)时,空白处用画面的柔和底色([draw_backdrop])填充代替黑边。传 viewport 的宽高即等于
     // 「无补边」(letterbox=0 时本就无空白)。
     full_size: (u32, u32),
     rotation_matrix: Matrix<2>,
@@ -120,35 +218,23 @@ pub unsafe fn present_frame(
         gles.LoadIdentity();
     }
     #[cfg(not(target_os = "ios"))]
-    {
-        let matrix = Matrix::<4>::from(&rotation_matrix);
-        gles.LoadMatrixf(matrix.columns().as_ptr() as *const _);
-    }
+    let matrix = Matrix::<4>::from(&rotation_matrix);
+    #[cfg(not(target_os = "ios"))]
+    gles.LoadMatrixf(matrix.columns().as_ptr() as *const _);
     gles.EnableClientState(gles11::TEXTURE_COORD_ARRAY);
     gles.TexCoordPointer(2, gles11::FLOAT, 0, tex_coords.as_ptr() as *const GLvoid);
     gles.Enable(gles11::TEXTURE_2D);
 
-    // [MoleWorld 智能分辨率·环境补边] --ambient-fill:等比居中留了 letterbox 空白时,先把画面
-    // 拉伸铺满整个 drawable(ambient 亮底)+ 压一层半透明黑,再在中间画锐利正片 → 两侧不是黑边
-    // 而是画面本身的柔和横向延伸(视频播放器 ambilight 风)。复用主绘制的 vertices/texcoord/rotation。
-    let ambient = crate::window::ambient_fill_active()
+    // [MoleWorld 智能分辨率·环境补边] --ambient-fill:等比居中留了 letterbox 空白时,先垫一层画面本身的
+    // 柔和底色,再在中间画锐利正片 → 空边不是黑边。
+    // [2026-10-24 iPhone Duo] 手机、平板铺屏模式下画布比例偏离而改为等比放置时(见 Window::viewport),空边同样补上。
+    let ambient = (crate::window::ambient_fill_active() || crate::window::canvas_letterbox_active())
         && (viewport.2 < full_size.0 || viewport.3 < full_size.1);
     if ambient {
-        // ① 亮底:NDC 全屏四边形 + viewport=整个 drawable → 4:3 画面横向拉伸填满两侧。
-        gles.Viewport(0, 0, full_size.0 as _, full_size.1 as _);
-        gles.DrawArrays(gles11::TRIANGLES, 0, 6);
-        // ② 压暗:整屏叠半透明黑(关纹理,顶点色直出),让中间正片更突出。
-        gles.Disable(gles11::TEXTURE_2D);
-        gles.DisableClientState(gles11::TEXTURE_COORD_ARRAY);
-        gles.Enable(gles11::BLEND);
-        gles.BlendFunc(gles11::SRC_ALPHA, gles11::ONE_MINUS_SRC_ALPHA);
-        gles.Color4f(0.0, 0.0, 0.0, 0.42);
-        gles.DrawArrays(gles11::TRIANGLES, 0, 6);
-        // ③ 复原状态,给中间画锐利、不变形的正片(会覆盖被压暗的中心区)。
-        gles.Color4f(1.0, 1.0, 1.0, 1.0);
-        gles.Disable(gles11::BLEND);
-        gles.Enable(gles11::TEXTURE_2D);
-        gles.EnableClientState(gles11::TEXTURE_COORD_ARRAY);
+        draw_backdrop(gles, full_size);
+        gles.TexCoordPointer(2, gles11::FLOAT, 0, tex_coords.as_ptr() as *const GLvoid);
+        #[cfg(not(target_os = "ios"))]
+        gles.LoadMatrixf(matrix.columns().as_ptr() as *const _);
         gles.Viewport(
             viewport.0 as _,
             viewport.1 as _,
@@ -191,5 +277,10 @@ pub unsafe fn present_frame(
     // [MoleWorld DIAG] Snapshot the presented frame to disk so the developer can
     // see the game without a host screenshot (the window is on its own macOS
     // Space and can't be captured). Throttled internally.
-    crate::mole_diag::maybe_dump_frame(gles, viewport);
+    let dumped = if crate::window::test_canvas_active() {
+        (0, 0, full_size.0, full_size.1)
+    } else {
+        viewport
+    };
+    crate::mole_diag::maybe_dump_frame(gles, dumped);
 }

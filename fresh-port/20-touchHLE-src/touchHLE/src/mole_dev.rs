@@ -2678,6 +2678,16 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
             ["tree"] => dump_scene_tree(env),
             ["unlock"] => unlock_interaction(env),
             ["store"] => open_building_store(env),
+            // [2026-12-24 第二十轮] 运行中改画布大小(要以 MOLE_TEST_CANVAS 启动),模拟折叠屏开合、分屏、iPad 窗口缩放。
+            ["canvas", w, h] => {
+                let w: u32 = parse_command_number(w, "宽")?;
+                let h: u32 = parse_command_number(h, "高")?;
+                if env.on_parent_stack_in_coroutine(|window, _| window.resize_test_canvas(w, h)) {
+                    Ok(format!("画布改成 {}x{}", w, h))
+                } else {
+                    Err("请用 MOLE_TEST_CANVAS=宽x高 启动游戏再用这条命令".to_string())
+                }
+            }
             // [2026-11-07 第十九轮] 对象表计数(衡量触摸事件对象泄漏,见 ObjC::object_count)。
             ["objs"] => Ok(format!("对象表 {} 个", env.objc.object_count())),
             // [2026-12-14] 按类统计对象数,并列出比上一次调用增加最多的类(找泄漏)。
