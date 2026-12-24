@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 
 import java.io.BufferedReader;
@@ -107,11 +108,11 @@ public class MainActivity extends SDLActivity {
     private int mAudioSolo = -1;
     private final AudioManager.OnAudioFocusChangeListener mAudioFocusListener = focusChange -> { };
 
-    private void reportOtherAudio() {
     private final Handler mAudioRecheck = new Handler(Looper.getMainLooper());
 
-        if (mBrokenLibraries) {
+    private void reportOtherAudio() {
         mAudioRecheck.removeCallbacksAndMessages(null);
+        if (mBrokenLibraries) {
             return;
         }
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -128,7 +129,6 @@ public class MainActivity extends SDLActivity {
         }
     }
 
-    @Override
     /**
      * [2026-12-24 第二十轮] 刚离开的那个 App 往往在我们 onResume 之后零点几秒才真正停下声音,所以还在响就再查几次。
      * 宿主恢复自己的声音之前会等这个结果(mole_host.rs 的 settle_other_audio),之后它不再采信「在响」。
@@ -147,11 +147,26 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        extendIntoCutout();
         reportOtherAudio();
         // targetSdk 31 的应用在安卓 13+ 上,系统会在建第一个通知渠道时弹「是否允许通知」(应用在前台时)。
         ensureNotificationChannel(this);
+    }
+
+    /**
+     * [2026-12-24 第二十轮] 刘海屏、挖孔屏横着拿时,画面伸进刘海那一侧铺满整块屏幕。默认模式下全屏窗口会让开刘海:那一侧多一条
+     * 黑边,逻辑屏又是按整块物理屏的比例算的,画面被横向压扁约 4%(玩家日志:画布比物理屏窄 3.8%)。
+     */
+    private void extendIntoCutout() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return;
+        }
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(lp);
     }
 
     // ───── [2026-10-29 第十八轮 R18-C-2] 本地提醒 ─────
