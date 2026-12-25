@@ -189,6 +189,8 @@ struct CachedMessage {
     never_hooked: bool,
     /// 不必再查 `+initialize`:接收者是实例,或者是已经初始化完的类。
     initialized: bool,
+    /// `-[AnimPlayer render]`:画面没变时不重画,见 [crate::mole_anim]。
+    anim_render: bool,
 }
 impl CachedMessage {
     fn by_ref(&self) -> Self {
@@ -238,12 +240,14 @@ fn remember_message(
                 && class.is_initialized == InitializationStatus::Initialized
         }
     };
+    let anim_render = !is_super && class_name == "AnimPlayer" && sel_str == "render";
     env.objc.message_cache.0.insert(
         MessageCache::key(orig_class, selector, is_super),
         CachedMessage {
             imp: imp.by_ref(),
             never_hooked,
             initialized,
+            anim_render,
         },
     );
 }
@@ -1063,14 +1067,21 @@ fn objc_msgSend_inner(
         if message_cache_check() {
             check_cached_message(env, orig_class, selector, super2.is_some(), &cached);
         }
-        call_imp(
-            env,
-            &cached.imp,
-            receiver,
-            selector,
-            message_type_info,
-            tolerate_type_mismatch,
-        );
+        let call = |env: &mut Environment| {
+            call_imp(
+                env,
+                &cached.imp,
+                receiver,
+                selector,
+                message_type_info,
+                tolerate_type_mismatch,
+            )
+        };
+        if cached.anim_render {
+            crate::mole_anim::render(env, receiver, call);
+        } else {
+            call(env);
+        }
         return;
     }
 
