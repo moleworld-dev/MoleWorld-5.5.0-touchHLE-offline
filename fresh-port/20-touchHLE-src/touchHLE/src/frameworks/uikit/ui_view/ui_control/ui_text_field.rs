@@ -988,9 +988,16 @@ pub fn handle_backspace(env: &mut Environment, text_field: id) {
     }
     // 同 handle_text:委托回调可能换掉原文,先持有。
     retain(env, curr_text);
+    // 表情这类字在串里占两个码元,一次退格整个删掉;只删一个会剩半个,画成方块。
+    let last: u16 = msg![env; curr_text characterAtIndex:(len - 1)];
+    let count: NSUInteger = if len > 1 && (0xDC00..0xE000).contains(&last) {
+        2
+    } else {
+        1
+    };
     let range = NSRange {
-        location: len - 1,
-        length: 1,
+        location: len - count,
+        length: count,
     };
     let empty = ns_string::get_static_str(env, "");
 
@@ -1007,7 +1014,7 @@ pub fn handle_backspace(env: &mut Environment, text_field: id) {
         || !responds
         || msg![env; delegate textField:text_field shouldChangeCharactersInRange:range replacementString:empty];
     if should {
-        let new_text: id = msg![env; curr_text substringToIndex:(len-1)];
+        let new_text: id = msg![env; curr_text substringToIndex:(len - count)];
         log_dbg!(
             "handle_backspace, new_text: {}",
             ns_string::to_rust_string(env, new_text)
