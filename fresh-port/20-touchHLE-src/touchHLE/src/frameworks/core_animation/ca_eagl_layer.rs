@@ -10,9 +10,7 @@ use super::ca_layer::CALayerHostObject;
 use crate::frameworks::core_graphics::cg_affine_transform::CGAffineTransform;
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::matrix::Matrix;
-#[cfg(not(target_os = "ios"))]
-use crate::objc::ObjC;
-use crate::objc::{id, msg, msg_class, nil, objc_classes, Class, ClassExports};
+use crate::objc::{id, msg, msg_class, nil, objc_classes, Class, ClassExports, ObjC};
 use crate::Environment;
 
 pub const CLASSES: ClassExports = objc_classes! {
