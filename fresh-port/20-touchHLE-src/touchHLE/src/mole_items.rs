@@ -2119,32 +2119,31 @@ pub fn run_loop_poll(env: &mut Environment) {
 static DAY_NIGHT_RESYNC_PENDING: AtomicBool = AtomicBool::new(false);
 static DAY_NIGHT_NEXT_TRY_MS: AtomicU64 = AtomicU64::new(0);
 
-/// [2026-10-07 第十一轮 R11-F-4] 自上一轮以来墙钟有没有跳变:时间旅行(time_jump_generation 变了),或宿主墙钟相对
-/// 单调钟前跳/后退超过 2 分钟(电脑睡眠唤醒——macOS 的 Instant 走 CLOCK_UPTIME_RAW,睡眠期间不走;或改了系统时间)。
-/// 每轮运行循环一次,只读两个时钟。
+/// [2026-10-07 第十一轮 R11-F-4] 自上一轮以来墙钟有没有跳变:时间旅行(time_jump_generation 变了),或宿主墙钟前跳/后退
+/// 超过 2 分钟(电脑睡眠唤醒、改了系统时间)。每轮运行循环一次。
+/// [2026-12-24 第二十轮] 不再拿单调钟对照:Windows 的 Instant(QueryPerformanceCounter)睡眠期间照走,两边增量一样,判不出睡过,
+/// 合盖一夜醒来村里还是睡前的昼夜。代价是主循环被挡住两分钟以上(弹窗挂着、手机切后台)也多对一次钟,结果相同。
 fn day_night_clock_jumped() -> bool {
     use std::cell::Cell;
     use std::time::{Duration, SystemTime};
     thread_local! {
-        static LAST: Cell<Option<(SystemTime, Instant, u64)>> = const { Cell::new(None) };
+        static LAST: Cell<Option<(SystemTime, u64)>> = const { Cell::new(None) };
     }
     let now_wall = SystemTime::now();
-    let now_mono = Instant::now();
     let generation = crate::libc::time::time_jump_generation();
     let threshold = Duration::from_secs(120);
     LAST.with(|last| {
         let jumped = match last.get() {
             None => false,
-            Some((wall, mono, gen)) => {
-                let mono_delta = now_mono.duration_since(mono);
+            Some((wall, gen)) => {
                 gen != generation
                     || match now_wall.duration_since(wall) {
-                        Ok(wall_delta) => wall_delta > mono_delta + threshold,
+                        Ok(forward) => forward > threshold,
                         Err(back) => back.duration() > threshold,
                     }
             }
         };
-        last.set(Some((now_wall, now_mono, generation)));
+        last.set(Some((now_wall, generation)));
         jumped
     })
 }
@@ -2182,7 +2181,7 @@ fn day_night_resync(env: &mut Environment) {
     let _: () = msg_send(env, (cec, s));
     let s = sel_of(env, "checkIsNightComing");
     let _: () = msg_send(env, (cec, s));
-    log!("[时间] 墙钟跳变(时间旅行或电脑睡眠唤醒):已照 applicationDidBecomeActive: 重新对昼夜钟点");
+    log!("[时间] 墙钟跳变(时间旅行、电脑睡醒、停了很久):已照 applicationDidBecomeActive: 重新对昼夜钟点");
 }
 
 /// [2026-10-06 第九轮 R9-C1b] 定时本地落盘(见 PERIODIC_SAVE_ON)。先把下次时刻推后 60 秒,再照 -[GameManager sendGameData2Server:]
