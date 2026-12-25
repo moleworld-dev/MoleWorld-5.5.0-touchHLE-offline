@@ -2255,6 +2255,7 @@ fn periodic_local_save(env: &mut Environment) -> bool {
     if entries < 2 {
         return false;
     }
+    let started = Instant::now();
     let s = sel_of(env, "saveUserInfoData");
     let _: () = msg_send(env, (gd, s));
     let s = sel_of(env, "saveMapData");
@@ -2262,9 +2263,10 @@ fn periodic_local_save(env: &mut Environment) -> bool {
     let k = PERIODIC_SAVE_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     if k == 1 || k % 10 == 0 {
         log!(
-            "[存档] 离线定时落盘(原版 sendGameData2Server: 的本地部分)第 {} 次:距上次改数据 {:.0} 秒",
+            "[存档] 离线定时落盘(原版 sendGameData2Server: 的本地部分)第 {} 次:距上次改数据 {:.0} 秒,用时 {} 毫秒",
             k,
-            idle
+            idle,
+            started.elapsed().as_millis()
         );
     }
     true
