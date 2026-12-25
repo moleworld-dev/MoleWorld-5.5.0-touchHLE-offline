@@ -1332,7 +1332,7 @@ fn run_action(env: &mut Environment, action: Action) {
             );
             let user_defaults: id = msg_class![env; NSUserDefaults standardUserDefaults];
             let _: bool = msg![env; user_defaults synchronize];
-            std::process::exit(0);
+            crate::mole_host::quit_process(0);
         }
         Action::UserInfoSet(selector, val) => {
             // [2026-09-24 第四轮 K14 N-D2-4] 「房间数 = 20」只改主村 UserInfoData(user_info_data 固定取

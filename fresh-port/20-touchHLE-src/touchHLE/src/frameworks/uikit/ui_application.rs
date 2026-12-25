@@ -576,7 +576,7 @@ pub(super) fn exit(env: &mut Environment) {
         let _: () = msg![env; pool drain];
     };
 
-    std::process::exit(0);
+    crate::mole_host::quit_process(0);
 }
 
 /// [扫描修 2026-09-15] 给应用委托发 `applicationWillResignActive:`(若实现)并广播

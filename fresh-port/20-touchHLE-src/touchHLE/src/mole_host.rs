@@ -25,6 +25,18 @@ fn send_android_message(env: &mut Environment, command: u32, param: i32) -> bool
     env.on_parent_stack_in_coroutine(move |window, _| window.send_android_message(command, param))
 }
 
+/// [2026-12-25 第二十轮] 结束进程。安卓上不能走 exit():它先拆系统绘图库(libhwui)的全局对象,而绘图线程还在用里面的锁,最后一步被系统
+/// 判成闪退(FORTIFY: pthread_mutex_lock called on a destroyed mutex);从最近任务划掉游戏、系统收回页面时会碰上。存档和日志走到这里
+/// 都已经直接写给系统,不靠退出时的收尾。
+pub fn quit_process(code: i32) -> ! {
+    #[cfg(target_os = "android")]
+    unsafe {
+        ::libc::_exit(code)
+    }
+    #[cfg(not(target_os = "android"))]
+    std::process::exit(code)
+}
+
 // ───────────────────────── 音频会话(R18-C-1) ─────────────────────────
 //
 // 原版 CocosDenshion:-[GameSoundManager setUpAudioManager]@0x151fe 用模式 2(kAMM_FxPlusMusicIfNoOtherAudio)初始化,
