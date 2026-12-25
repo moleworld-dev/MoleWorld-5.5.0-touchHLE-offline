@@ -1204,6 +1204,10 @@ impl Window {
         // 用 iOS 17 以后的 SDK 编译时,不写这个键等于 true:点击改走 SDL_SendMouseButton,位置按点算(我们按像素换算,iPad 上落在一半处),
         // 在 Mac 上直接跑 iPad 版时还会收不到抬起(上游 SDL #11131)。
         sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
+        // [2026-12-24 第二十轮] Windows:SDL 默认把系统输入法的候选框藏起来、等程序自己画,我们没画,改昵称、搜好友打中文时
+        // 只能盲打。这个提示只有 Windows 认,窗口第一次拿到焦点时读一次,所以在建窗之前设。
+        #[cfg(windows)]
+        sdl2::hint::set("SDL_IME_SHOW_UI", "1");
 
         // SDL2 disables the screen saver by default, but iPhone OS enables
         // the idle timer that triggers sleep by default, so we turn it back on
