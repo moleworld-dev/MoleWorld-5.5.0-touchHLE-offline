@@ -1249,6 +1249,21 @@ fn run_action(env: &mut Environment, action: Action) {
             }
             let s = sel(env, method);
             let _: () = msg_send(env, (obj, s));
+            // [2026-12-24 第二十轮] 原版这两个方法只换贴图、萤火虫和音乐;整片夜色(NightLayer,标签 0x1818)的明暗在
+            // -[CommonEffectController innerupdate4DayNight:]@0x321f00 后半段,半小时才走一次:点「切回白天」以后村庄还是黑的。
+            // 照它的写法补发一次:6 = 全夜(0x322086),-1 = 收起(0x3220b0)。
+            if class == "CommonEffectController" {
+                let wm = game_singleton(env, "WrapperManager", "sharedManager");
+                let s = sel(env, "currentVillageLayer");
+                let village: id = msg_send(env, (wm, s));
+                let s = sel(env, "getChildByTag:");
+                let night: id = msg_send(env, (village, s, 0x1818i32));
+                if night != nil {
+                    let level: i32 = if method == "formDayToNight" { 6 } else { -1 };
+                    let s = sel(env, "addShowNightComingEffect:");
+                    let _: () = msg_send(env, (night, s, level));
+                }
+            }
             log!("[MOLEMENU] {} {}", class, method);
         }
         Action::CloseSummoned => {
