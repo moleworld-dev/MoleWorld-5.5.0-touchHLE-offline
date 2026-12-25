@@ -619,7 +619,10 @@ void OpenSLPlayback::stop()
         } while(SL_RESULT_SUCCESS == result && state.count > 0);
         PRINTERR(result, "bufferQueue->GetState");
 
-        mRing.reset();
+        /* [MoleWorld 2026-12-24] Only rewind the ring buffer, don't free it:
+         * alcDevicePauseSOFT + alcDeviceResumeSOFT call stop() and start()
+         * without a reset() in between, and start() dereferences it. */
+        mRing->reset();
     }
 }
 

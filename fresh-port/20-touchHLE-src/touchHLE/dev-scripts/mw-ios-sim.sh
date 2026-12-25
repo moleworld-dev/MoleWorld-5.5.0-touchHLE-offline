@@ -45,6 +45,7 @@ if [ ! -d "$APP" ]; then
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>MinimumOSVersion</key><string>15.0</string>
 	<key>UIRequiresFullScreen</key><true/>
+	<key>NSPhotoLibraryAddUsageDescription</key> <string>把你在游戏里拍的照片存进相册</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key> <false/>

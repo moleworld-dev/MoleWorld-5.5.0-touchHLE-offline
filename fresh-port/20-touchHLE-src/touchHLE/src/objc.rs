@@ -106,6 +106,9 @@ pub struct ObjC {
     /// reject the overwhelmingly-common non-hook selector with a few integer
     /// (pointer) comparisons instead of a chain of guest-cstr reads + strcmps.
     mole_hook_sels: Option<Vec<SEL>>,
+    /// Objects whose `dealloc` is currently running, and whether their memory
+    /// should be freed once it returns. See [ObjC::begin_dealloc].
+    deallocating: Vec<(id, bool)>,
 }
 
 impl ObjC {
@@ -126,6 +129,7 @@ impl ObjC {
             initializer_threads: FxHashMap::default(),
             message_type_info: None,
             mole_hook_sels: None,
+            deallocating: Vec::new(),
         }
     }
 

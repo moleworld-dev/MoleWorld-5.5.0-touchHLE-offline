@@ -359,7 +359,28 @@ impl super::ObjC {
 
         std::mem::drop(host_object);
 
-        mem.free(object.cast());
+        match self.deallocating.iter_mut().rfind(|(o, _)| *o == object) {
+            Some((_, free_memory)) => *free_memory = true,
+            None => mem.free(object.cast()),
+        }
+    }
+
+    /// Call this right before sending `dealloc` because the reference count
+    /// reached zero, and call [Self::end_dealloc] once it has returned.
+    ///
+    /// [2026-12-24 第二十轮] 游戏里有 30 个类(钓鱼、拍虫子第 1 关、夜景层等)在 dealloc 里先调 [super dealloc],再释放自己的成员。
+    /// 真机上刚释放的内存内容还在,成员读得到;这里释放即清零,读到 0,成员全漏,每玩一局漏一批。
+    /// 所以对象内存留到 dealloc 整个返回再放,其余时机不变。
+    pub fn begin_dealloc(&mut self, object: id) {
+        self.deallocating.push((object, false));
+    }
+
+    /// See [Self::begin_dealloc].
+    pub fn end_dealloc(&mut self, object: id, mem: &mut Mem) {
+        let entry = self.deallocating.iter().rposition(|&(o, _)| o == object);
+        if self.deallocating.remove(entry.unwrap()).1 {
+            mem.free(object.cast());
+        }
     }
 }
 

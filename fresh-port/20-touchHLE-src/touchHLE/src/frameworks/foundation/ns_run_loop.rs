@@ -354,6 +354,15 @@ pub fn run_run_loop(
     let is_main_run_loop = env.current_thread == 0;
 
     loop {
+        // [2026-12-24 第二十轮] 真机主线程的主循环每一轮都套着一个自动释放池。这里原来只有触摸和定时器各自带池,排队调用
+        // (performSelector:)里的临时对象全落进 main() 那个永远不清的池:-[LoadingLayer update:] 用
+        // performSelectorOnMainThread: 进村,一趟就漏一万多个对象、十几兆。其它线程由游戏自己建池,不管。
+        let pool: id = if is_main_run_loop {
+            msg_class![env; NSAutoreleasePool new]
+        } else {
+            nil
+        };
+
         let mut sleep_until = None;
 
         // Commit implicit CATransactions
@@ -508,6 +517,10 @@ pub fn run_run_loop(
         if is_main_run_loop && crate::mole_cheats::porter_free_spot_pending() {
             crate::mole_cheats::porter_free_spot_poll(env);
         }
+        // [2026-12-24 第二十轮] 画布比例变了之后的重新排版受理点:不在 guest 帧里,可以发消息(见 mole_reflow)。
+        if is_main_run_loop && crate::mole_reflow::pending(env) {
+            crate::mole_reflow::poll(env);
+        }
 
         // [2026-09-25 第五轮遗留 FLUSH] 黄金岛「关键操作即时落盘」受理点:本轮触摸(handle_events)、定时器(CADisplayLink →
         // CCDirector mainLoop → CCScheduler)、perform 队列都已返回,栈上没有游戏方法体,等价于原 afterDelay:0 的时机,
@@ -539,6 +552,10 @@ pub fn run_run_loop(
         // game's AsyncSocket connection (no-op when no streams / offline).
         if is_main_run_loop {
             crate::frameworks::core_foundation::cf_stream::drive_streams(env);
+        }
+
+        if pool != nil {
+            let _: () = msg![env; pool drain];
         }
 
         let limit = Duration::from_millis(1000 / 60);

@@ -89,6 +89,9 @@ impl DictionaryHostObject {
             if candidate_key == key || msg![env; candidate_key isEqual:key] {
                 release(env, *existing_value);
                 *existing_value = value;
+                // [2026-12-24 第二十轮] 键沿用原来那个,上面给新键加的那次引用要还掉:图集每重载一遍,同名的帧名就漏一批;
+                // NSSet 也走这里,重复添加时漏的是对象本身。
+                release(env, key);
                 return;
             }
         }

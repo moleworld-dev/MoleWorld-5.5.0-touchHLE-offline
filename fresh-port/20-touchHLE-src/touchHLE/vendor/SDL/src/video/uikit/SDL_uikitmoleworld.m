@@ -186,4 +186,37 @@ MoleWorld_Notify_SetBadge(int number)
     }
 }
 
+/* ───────────── 照片进系统相册 ─────────────
+ * 原版拍照、魔法密码截图存进系统相册。宿主先把 PNG 写进 Documents/screenshots(「文件」App 可见),再由这里存进「照片」App。
+ * 第一次存会弹系统授权框;包里没写用途说明时系统会直接结束进程,所以先查再调。 */
+@interface MoleWorldPhotoSaver : NSObject
+@end
+
+@implementation MoleWorldPhotoSaver
++ (void)image:(UIImage *)image didFinishSavingWithError:(NSError *)error contextInfo:(void *)contextInfo
+{
+    if (error) {
+        NSLog(@"[MoleWorld] 照片没能存进系统相册 %@", error);
+    }
+}
+@end
+
+void
+MoleWorld_Photo_Save(const char *path)
+{
+    @autoreleasepool {
+        NSString *file = path ? [NSString stringWithUTF8String:path] : nil;
+        if (file == nil || [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"] == nil) {
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIImage *image = [UIImage imageWithContentsOfFile:file];
+            if (image != nil) {
+                UIImageWriteToSavedPhotosAlbum(image, [MoleWorldPhotoSaver class],
+                                               @selector(image:didFinishSavingWithError:contextInfo:), NULL);
+            }
+        });
+    }
+}
+
 #endif /* SDL_VIDEO_DRIVER_UIKIT */

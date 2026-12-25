@@ -60,6 +60,7 @@ pub mod alc_defines {
     pub const ALC_STEREO_SOURCES: ALCint = 0x1011;
 
     // Errors (See descriptions in Section 6.3.6 of OpenAL 1.1 specification)
+    pub const ALC_NO_ERROR: ALCenum = 0;
     pub const ALC_INVALID_DEVICE: ALCenum = 0xA001;
     pub const ALC_INVALID_CONTEXT: ALCenum = 0xA002;
     pub const ALC_INVALID_ENUM: ALCenum = 0xA003;
@@ -84,6 +85,17 @@ extern "C" {
     pub fn alcGetError(device: *mut ALCdevice) -> ALCenum;
 
     pub fn alcGetString(device: *mut ALCdevice, param: ALCenum) -> *const ALCchar;
+
+    // ALC_SOFT_pause_device
+    pub fn alcDevicePauseSOFT(device: *mut ALCdevice);
+    pub fn alcDeviceResumeSOFT(device: *mut ALCdevice);
+
+    // ALC_SOFT_reopen_device
+    pub fn alcReopenDeviceSOFT(
+        device: *mut ALCdevice,
+        deviceName: *const ALCchar,
+        attribs: *const ALCint,
+    ) -> ALCboolean;
 }
 
 // === al.h ===

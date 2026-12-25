@@ -106,6 +106,12 @@ Android_CreateDevice(void)
 
     device->driverdata = data;
 
+    /* [MoleWorld] Android has no display mode switching. Don't leave fullscreen when the app goes to the background:
+     * coming back would have to match the size the window was created with against the current screen, and when that fails
+     * (portrait first surface, foldable opened or closed) the system bars stay on screen for the rest of the session. */
+    device->quirk_flags = VIDEO_DEVICE_QUIRK_DISABLE_DISPLAY_MODE_SWITCHING |
+                          VIDEO_DEVICE_QUIRK_DISABLE_UNSET_FULLSCREEN_ON_MINIMIZE;
+
     /* Set the function pointers */
     device->VideoInit = Android_VideoInit;
     device->VideoQuit = Android_VideoQuit;

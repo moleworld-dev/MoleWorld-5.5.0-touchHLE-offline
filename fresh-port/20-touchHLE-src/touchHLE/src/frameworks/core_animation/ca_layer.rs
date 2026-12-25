@@ -15,7 +15,9 @@ use crate::frameworks::core_graphics::cg_bitmap_context::{
     CGBitmapContextCreate, CGBitmapContextGetHeight, CGBitmapContextGetWidth,
 };
 use crate::frameworks::core_graphics::cg_color::{CGColorHostObject, CGColorRef};
-use crate::frameworks::core_graphics::cg_color_space::CGColorSpaceCreateDeviceRGB;
+use crate::frameworks::core_graphics::cg_color_space::{
+    CGColorSpaceCreateDeviceRGB, CGColorSpaceRelease,
+};
 use crate::frameworks::core_graphics::cg_context::{
     CGContextClearRect, CGContextRef, CGContextRelease, CGContextTranslateCTM,
 };
@@ -159,6 +161,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         contents,
         superlayer,
         cg_context,
+        gles_texture,
         ref mut sublayers,
         ..
     } = env.objc.borrow_mut(this);
@@ -174,6 +177,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     if let Some(cg_context) = cg_context {
         CGContextRelease(env, cg_context);
+    }
+
+    if let Some(texture) = gles_texture {
+        let composition = &mut env.framework_state.core_animation.composition;
+        composition.dead_textures.push(texture);
     }
 
     assert!(superlayer == nil);
@@ -482,6 +490,7 @@ pub const CLASSES: ClassExports = objc_classes! {
             color_space,
             kCGImageByteOrder32Big | kCGImageAlphaPremultipliedLast
         );
+        CGColorSpaceRelease(env, color_space);
         env.objc.borrow_mut::<CALayerHostObject>(this).cg_context = Some(cg_context);
         cg_context
     } else {

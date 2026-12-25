@@ -87,8 +87,13 @@ impl GLESContext for GLES1NativeContext {
         unsafe {
             window.make_gl_context_current(&self.gl_ctx);
         }
-        gles11::load_with(|s| window.gl_get_proc_address(s));
-        self.is_loaded = true;
+        // [2026-12-24 第二十轮] 取到的函数地址与当前上下文无关(EGL 规范),每个上下文取一次就够。有弹窗、输入框时每帧要在
+        // 两个上下文之间切换,原来每次都把 175 个函数重查一遍。
+        if !self.is_loaded {
+            gles11::load_with(|s| window.gl_get_proc_address(s));
+            self.is_loaded = true;
+        }
+        // 换了上下文,纹理绑定缓存作废。
         BIND_CACHE_VALID.with(|v| v.set(false));
         Box::new(GLES1Native {
             _gl_lifetime: PhantomData,
@@ -107,8 +112,11 @@ impl GLESContext for GLES1NativeContext {
         }
 
         make_current_fn(&self.gl_ctx);
-        gles11::load_with(loader_fn);
-        self.is_loaded = true;
+        if !self.is_loaded {
+            gles11::load_with(loader_fn);
+            self.is_loaded = true;
+        }
+        // 换了上下文,纹理绑定缓存作废。
         BIND_CACHE_VALID.with(|v| v.set(false));
         Box::new(GLES1Native {
             _gl_lifetime: PhantomData,

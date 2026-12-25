@@ -367,8 +367,13 @@ fn save_image_to_host_album(env: &mut Environment, image: id) -> Result<std::pat
     }
     let png = encode_png_rgba(&pixels, width, height);
 
-    let dir = crate::paths::user_data_base_path().join("screenshots");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录 {} 失败:{}", dir.display(), e))?;
+    // 「图片」文件夹建不了时退回数据目录,照片总要落盘。
+    let mut dir = crate::paths::photos_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        dir = crate::paths::user_data_base_path().join("screenshots");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("创建目录 {} 失败:{}", dir.display(), e))?;
+    }
     let stamp = photo_timestamp_string();
     let mut path = dir.join(format!("摩尔庄园_{}.png", stamp));
     let mut n = 2;
@@ -405,6 +410,7 @@ fn UIImageWriteToSavedPhotosAlbum(
     let error: id = match save_image_to_host_album(env, image) {
         Ok(path) => {
             echo!("UIImageWriteToSavedPhotosAlbum: 照片已保存到 {}", path.display());
+            crate::mole_host::publish_photo(env, &path);
             nil
         }
         Err(reason) => {

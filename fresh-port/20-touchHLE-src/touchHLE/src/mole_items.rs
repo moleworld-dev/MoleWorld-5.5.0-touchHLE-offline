@@ -2032,6 +2032,15 @@ static PERIODIC_SAVE_NEXT_MS: AtomicU64 = AtomicU64::new(0);
 static PERIODIC_SAVE_COUNT: AtomicU64 = AtomicU64::new(0);
 const PERIODIC_SAVE_INTERVAL_MS: u64 = 60_000;
 
+/// [2026-12-24 第二十轮] 让定时落盘在下一次运行循环受理点就做(门槛照旧逐项判)。安卓失去焦点时调用:从最近任务里划掉、
+/// 被系统回收之前总会先失去焦点,而切后台的原版存档要等 onStop 之后才跑,刚种下不到一分钟的菜可能赶不上。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn request_local_save_soon() {
+    if PERIODIC_SAVE_ON.load(Ordering::Relaxed) {
+        PERIODIC_SAVE_NEXT_MS.store(0, Ordering::Relaxed);
+    }
+}
+
 fn process_ms() -> u64 {
     static T0: OnceLock<Instant> = OnceLock::new();
     T0.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -2169,73 +2178,82 @@ fn day_night_resync(env: &mut Environment) {
 /// 满足后照 -[GameData encodeLocalMapData] 的本地部分:mapdata 条数 ≥ 2(0x8532e)才 saveUserInfoData、saveMapData
 /// (新号物件不足 14 件时 saveMapData: 0x76934 由原版自己跳过)。运行循环受理点、自动释放池内调用,不在帧栈上。
 fn periodic_local_save_poll(env: &mut Environment) {
-    PERIODIC_SAVE_NEXT_MS.store(process_ms() + PERIODIC_SAVE_INTERVAL_MS, Ordering::Relaxed);
+    let next = process_ms() + PERIODIC_SAVE_INTERVAL_MS;
+    let requested = PERIODIC_SAVE_NEXT_MS.swap(next, Ordering::Relaxed) == 0;
     if env.options.network_access {
         PERIODIC_SAVE_ON.store(false, Ordering::Relaxed);
         return;
     }
+    // 失焦时赶着存的这一次没过门槛(手上正拿着物件、正在加载):几秒后再试,不白占一次定时。
+    if !periodic_local_save(env) && requested {
+        PERIODIC_SAVE_NEXT_MS.store(process_ms() + 5_000, Ordering::Relaxed);
+    }
+}
+
+/// 门槛全过并存了返回 true。
+fn periodic_local_save(env: &mut Environment) -> bool {
     let Some((scene, _)) = scene_and_mode(env) else {
-        return;
+        return false;
     };
     if scene != 1 {
-        return;
+        return false;
     }
     let am = shared(env, "ActorManager", "Instance");
     if am == nil {
-        return;
+        return false;
     }
     let s = sel_of(env, "m_isLoadMap");
     let loading: u8 = msg_send(env, (am, s));
     if loading != 0 {
-        return;
+        return false;
     }
     let gm = shared(env, "GameManager", "sharedManager");
     if gm == nil {
-        return;
+        return false;
     }
     let s = sel_of(env, "gameMode");
     let mode: i32 = msg_send(env, (gm, s));
     if mode != 1 {
-        return;
+        return false;
     }
     let s = sel_of(env, "villageLayer");
     let village: id = msg_send(env, (gm, s));
     if village == nil {
-        return;
+        return false;
     }
     let s = sel_of(env, "children");
     let children: id = msg_send(env, (village, s));
     if children == nil {
-        return;
+        return false;
     }
     let count_s = sel_of(env, "count");
     let n: u32 = msg_send(env, (children, count_s));
     if n == 0 {
-        return;
+        return false;
     }
     let gd = shared(env, "GameData", "sharedInstance");
     if gd == nil {
-        return;
+        return false;
     }
     let s = sel_of(env, "mapdata");
     let mapdata: id = msg_send(env, (gd, s));
     if mapdata == nil {
-        return;
+        return false;
     }
     let entries: u32 = msg_send(env, (mapdata, count_s));
     let s = sel_of(env, "userInfoData");
     let ui: id = msg_send(env, (gd, s));
     if ui == nil {
-        return;
+        return false;
     }
     let s = sel_of(env, "updateTime");
     let updated: f64 = msg_send(env, (ui, s));
     let idle = crate::frameworks::core_foundation::time::cf_absolute_time_now() - updated;
     if idle >= 240.0 {
-        return;
+        return false;
     }
     if entries < 2 {
-        return;
+        return false;
     }
     let s = sel_of(env, "saveUserInfoData");
     let _: () = msg_send(env, (gd, s));
@@ -2249,6 +2267,7 @@ fn periodic_local_save_poll(env: &mut Environment) {
             idle
         );
     }
+    true
 }
 
 /// [SceneMannager curSceneId] 与 [WrapperManager currentGameMode](岛上读 NewGameManager.gameMode,-[WrapperManager

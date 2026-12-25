@@ -8,27 +8,46 @@
  */
 package org.touchhle.android;
 
+import android.Manifest;
+import android.annotation.TargetApi;
 import android.app.AlarmManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.content.ComponentCallbacks2;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.util.Log;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.libsdl.app.SDLActivity;
 
@@ -105,7 +124,10 @@ public class MainActivity extends SDLActivity {
     private int mAudioSolo = -1;
     private final AudioManager.OnAudioFocusChangeListener mAudioFocusListener = focusChange -> { };
 
+    private final Handler mAudioRecheck = new Handler(Looper.getMainLooper());
+
     private void reportOtherAudio() {
+        mAudioRecheck.removeCallbacksAndMessages(null);
         if (mBrokenLibraries) {
             return;
         }
@@ -123,12 +145,153 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    /**
+     * [2026-12-24 第二十轮] 刚离开的那个 App 往往在我们 onResume 之后零点几秒才真正停下声音,所以还在响就再查几次。
+     * 宿主恢复自己的声音之前会等这个结果(mole_host.rs 的 settle_other_audio),之后它不再采信「在响」。
+     */
+    private void reportOtherAudioOnResume() {
+        reportOtherAudio();
+        for (int delay = 150; delay <= 450; delay += 150) {
+            mAudioRecheck.postDelayed(this::recheckOtherAudio, delay);
+        }
+    }
+
+    private void recheckOtherAudio() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (!mBrokenLibraries && am != null && !am.isMusicActive()) {
+            reportOtherAudio();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        extendIntoCutout();
         reportOtherAudio();
         // targetSdk 31 的应用在安卓 13+ 上,系统会在建第一个通知渠道时弹「是否允许通知」(应用在前台时)。
         ensureNotificationChannel(this);
+    }
+
+    /**
+     * [2026-12-24 第二十轮] 刘海屏、挖孔屏横着拿时,画面伸进刘海那一侧铺满整块屏幕。默认模式下全屏窗口会让开刘海:那一侧多一条
+     * 黑边,逻辑屏又是按整块物理屏的比例算的,画面被横向压扁约 4%(玩家日志:画布比物理屏窄 3.8%)。
+     */
+    private void extendIntoCutout() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return;
+        }
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        // 短边模式伸不进长边的挖孔(三折叠展开、折叠内屏、带刘海的大平板横着拿时);安卓 11 起可以伸进任意一边。
+        lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(lp);
+    }
+
+    // ───── [2026-12-24 第二十轮] 拍照进系统相册 ─────
+    // 宿主(ui_image.rs 的 save_image_to_host_album)把照片写进 <getExternalFilesDir>/screenshots,再发 COMMAND_PHOTO_SAVED。
+    // 那是应用专属目录,相册不收录,卸载还会一起删掉;这里把照片搬进系统相册的「摩尔庄园HD」,以前拍的也一并搬。
+    // 搬成功才删原文件,没搬成的留着,下次拍照再试。
+    private static final int COMMAND_PHOTO_SAVED = COMMAND_USER + 5;
+    private static final int REQUEST_SAVE_PHOTO = 0x5501;
+    private static final String PHOTO_ALBUM = "摩尔庄园HD";
+    private final ExecutorService mPhotoExecutor = Executors.newSingleThreadExecutor();
+
+    private void publishPhotos() {
+        // 安卓 10 起写自己的照片不需要权限;安卓 6~9 要运行时授权;更早的装机时就给了。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_SAVE_PHOTO);
+            return;
+        }
+        mPhotoExecutor.execute(this::movePhotosToGallery);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == REQUEST_SAVE_PHOTO) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                publishPhotos();
+            }
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    private void movePhotosToGallery() {
+        File base = getExternalFilesDir(null);
+        File[] photos = base == null ? null : new File(base, "screenshots")
+                .listFiles((d, name) -> !name.startsWith(".") && name.endsWith(".png"));
+        if (photos == null) {
+            return;
+        }
+        Arrays.sort(photos);
+        for (File photo : photos) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    insertPhoto(photo);
+                } else {
+                    copyPhotoToPictures(photo);
+                }
+                //noinspection ResultOfMethodCallIgnored
+                photo.delete();
+            } catch (Exception e) {
+                Log.w("touchHLE", "照片没能存进相册 " + photo, e);
+            }
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private void insertPhoto(File photo) throws IOException {
+        ContentResolver resolver = getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, photo.getName());
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + PHOTO_ALBUM);
+        values.put(MediaStore.Images.Media.DATE_TAKEN, photo.lastModified());
+        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        if (uri == null) {
+            throw new IOException("系统相册没有接受新照片");
+        }
+        try {
+            try (InputStream in = new FileInputStream(photo); OutputStream out = resolver.openOutputStream(uri)) {
+                if (out == null) {
+                    throw new IOException("打不开相册文件 " + uri);
+                }
+                copyStream(in, out);
+            }
+            values.clear();
+            values.put(MediaStore.Images.Media.IS_PENDING, 0);
+            resolver.update(uri, values, null, null);
+        } catch (Exception e) {
+            resolver.delete(uri, null, null);
+            throw e;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void copyPhotoToPictures(File photo) throws IOException {
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), PHOTO_ALBUM);
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new IOException("建不了相册目录 " + dir);
+        }
+        File target = new File(dir, photo.getName());
+        try (InputStream in = new FileInputStream(photo); OutputStream out = new FileOutputStream(target)) {
+            copyStream(in, out);
+        } catch (IOException e) {
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+            throw e;
+        }
+        MediaScannerConnection.scanFile(this, new String[]{target.getPath()}, new String[]{"image/png"}, null);
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        for (int n; (n = in.read(buffer)) > 0; ) {
+            out.write(buffer, 0, n);
+        }
     }
 
     // ───── [2026-10-29 第十八轮 R18-C-2] 本地提醒 ─────
@@ -222,7 +385,7 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        reportOtherAudio();
+        reportOtherAudioOnResume();
     }
 
     /** UI 线程:独占 = 申请 AUDIOFOCUS_GAIN(别的 App 暂停,同 iOS SoloAmbient 打断别的音频);混音 = 放掉焦点(两边一起响,同 Ambient)。 */
@@ -267,6 +430,10 @@ public class MainActivity extends SDLActivity {
                     imm.restartInput(mTextEdit);
                 }
             }
+            return true;
+        }
+        if (command == COMMAND_PHOTO_SAVED) {
+            publishPhotos();
             return true;
         }
         return super.onUnhandledMessage(command, param);

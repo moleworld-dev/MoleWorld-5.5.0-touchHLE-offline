@@ -221,11 +221,13 @@ fn CGImageGetAlphaInfo(_env: &mut Environment, _image: CGImageRef) -> CGImageAlp
 }
 
 fn CGImageGetColorSpace(env: &mut Environment, _image: CGImageRef) -> CGColorSpaceRef {
-    // Caller must release
+    // [2026-12-24 第二十轮] 按「取」的规则,返回的对象归图片所有,调用方不释放(与下面的 CGImageGetDataProvider 相同),
+    // 所以自动释放。原来每载入一张图就漏一个。
     // FIXME: what if a loaded image is not sRGB?
 
     let srgb_name = ns_string::get_static_str(env, kCGColorSpaceGenericRGB);
-    CGColorSpaceCreateWithName(env, srgb_name)
+    let color_space = CGColorSpaceCreateWithName(env, srgb_name);
+    autorelease(env, color_space)
 }
 
 pub fn CGImageGetWidth(env: &mut Environment, image: CGImageRef) -> GuestUSize {

@@ -18,6 +18,8 @@ pub(crate) use eagl::present_composited_pixels_in_guest_view;
 pub(crate) use eagl::{set_fastpath_overlay_inactive, upload_fastpath_overlay_region};
 pub(crate) mod gles_guest;
 
+pub use eagl::refresh_direct_frame;
+
 use touchHLE_gl_bindings::gles11::types::GLenum;
 
 use crate::mem::ConstPtr;
@@ -33,8 +35,11 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 #[derive(Default)]
 pub struct State {
     /// Current EAGLContext for each thread
-    current_ctxs: std::collections::HashMap<crate::ThreadId, Option<crate::objc::id>>,
+    /// (每次图形调用都要查一次,所以用快哈希。)
+    current_ctxs: rustc_hash::FxHashMap<crate::ThreadId, Option<crate::objc::id>>,
     strings_cache: std::collections::HashMap<GLenum, ConstPtr<u8>>,
+    /// 最近一帧是绕过合成器直接上屏的:(渲染缓冲, 它绑定的图层)。合成器重新接手时据此补读这一帧。
+    direct_frame: Option<(touchHLE_gl_bindings::gles11::types::GLuint, crate::objc::id)>,
 }
 impl State {
     fn current_ctx_for_thread(&mut self, thread: crate::ThreadId) -> &mut Option<crate::objc::id> {

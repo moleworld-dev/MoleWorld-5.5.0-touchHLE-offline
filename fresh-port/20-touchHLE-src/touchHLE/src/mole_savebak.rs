@@ -222,6 +222,12 @@ pub fn main_userinfo_exists(env: &Environment) -> bool {
     sandbox_dir(env).join("Documents").join(USERINFO).is_file()
 }
 
+/// [2026-12-24 第二十轮] 主村用户档、地图档的修改时间(宿主侧 stat,不发消息);重新排版靠它确认两份都真的写进去了。
+pub fn main_save_mtimes(env: &Environment) -> [Option<std::time::SystemTime>; 2] {
+    let docs = sandbox_dir(env).join("Documents");
+    [USERINFO, MAP].map(|name| std::fs::metadata(docs.join(name)).ok()?.modified().ok())
+}
+
 fn sandbox_dir(env: &Environment) -> PathBuf {
     // 联机模式是单独的 `<bundle id>-online` 沙盒(见 paths::sandbox_dir)。
     crate::paths::sandbox_dir(env.bundle.bundle_identifier())

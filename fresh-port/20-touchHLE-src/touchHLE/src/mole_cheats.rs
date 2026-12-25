@@ -7434,6 +7434,39 @@ pub fn restore_cracked_vipgold(env: &mut Environment) {
     );
 }
 
+/// [2026-12-24] 桥和台阶离线建好后,贴图还停在断桥(群反馈,退出重进一次才好)。
+/// 根因是原版漏写:读档 1 秒后重建状态的 -[Bridge createBridgeForMapData:]@0xd8e60 与
+/// -[Ladder createLadderForMapData:]@0xdf6e8 先算 n = 取整(已过时间 / 每阶段时间 + 2),封顶 4;n==4(离开满 2 倍建造时间,
+/// 小木桥 1 小时)这一支只写「状态 4」并 onFinishHandler,没有 setTexture:phase:。
+/// 普通建筑的同一支 -[Building createBuildingForMapData:]@0xafd64 是先换贴图再完工的。
+/// 做法:把封顶从 4 改成 3,并进原版「1~2 倍」那条本来就对的路——先换完整贴图,1 秒后由 innerupdate: 正常完工。
+/// 只改 4 条 Thumb 指令的立即数(原版包与旧破解包这几处字节相同);有一处原字节对不上就整组跳过,绝不盲写。
+pub fn patch_bridge_finish_texture(env: &mut Environment) {
+    const PATCHES: [(u32, [u8; 2], [u8; 2]); 4] = [
+        (0xd8f36, [0x04, 0x28], [0x03, 0x28]), // 桥:cmp r0,#4 → #3
+        (0xd8f44, [0x04, 0x20], [0x03, 0x20]), // 桥:movgt r0,#4 → #3
+        (0xdf7be, [0x04, 0x28], [0x03, 0x28]), // 台阶:cmp r0,#4 → #3
+        (0xdf7cc, [0x04, 0x20], [0x03, 0x20]), // 台阶:movgt r0,#4 → #3
+    ];
+    // 别的 app 的空页段如果盖住这些地址,bytes_at 会 panic;盖住就不可能是本游戏(同 restore_cracked_vipgold)。
+    if PATCHES[0].0 < env.mem.null_segment_size() {
+        return;
+    }
+    let intact = PATCHES.iter().all(|(va, old, _)| {
+        let ptr: MutPtr<u8> = Ptr::from_bits(*va);
+        env.mem.bytes_at(ptr, 2) == &old[..]
+    });
+    if !intact {
+        log!("[桥梁] 桥/台阶完工贴图修正:原字节不符,跳过");
+        return;
+    }
+    for (va, _, new) in PATCHES {
+        let ptr: MutPtr<u8> = Ptr::from_bits(va);
+        env.mem.bytes_at_mut(ptr, 2).copy_from_slice(&new);
+        env.cpu.invalidate_cache_range(va, 2);
+    }
+}
+
 /// [MoleWorld] 在线进村存档 mapExtend 写错的修复开关。mapExtend 低5位=已扩展地图区域位掩码;
 /// -[VillageLayer curVisibleArea] 取 `(unsigned __int8)mapExtend & 0x1F` 查可视区矩形。在线下发
 /// 的 userinfo.mapExtend=6(只2区)却配满图内容(到 y148)→ 查到小/空可视区 → 拖动摄像机夹值
@@ -8722,6 +8755,14 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
                 | "addChild:z:tag:"
                 | "addSubview:" // [宽屏适配·居中偏移 v2] 挂到 EAGLView 上的 UIKit 子视图随根层右移
         ))
+        // [2026-12-24 第二十轮] 宽屏:进村时把镜头夹进可活动范围(见 village_view_clamp)。
+        || (class == "VillageLayer" && sel == "initIconParent")
+        // [2026-12-24 第二十轮] 客服页四个按钮弹完「网络错误」照样停画面,整局定住(见 intercept 同名臂)。
+        || (class == "CustomerServiceLayer" && sel == "pauseGame")
+        // [2026-12-24 第二十轮] 宽屏:拍照相框列表的可见宽(见 photo_list_fit)。
+        || (class == "CCTableView"
+            && matches!(sel, "tableViewWithDataSource:size:" | "reloadData")
+            && ui43_mode())
         // [同步 iOS 2026-09-16] 启动第一屏竖屏 winSize 修正:不论是否开 UI43,只在缓存可能还是竖屏时放行(闩住后一次原子读)。
         || (sel == "winSize" && WINSIZE_STALE.load(O))
         // [2026-09-16] 宽屏宽版底图锚点对齐(不依赖 UI43;is_widescreen() 只读两个 OnceLock)。
@@ -8780,11 +8821,16 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
             && matches!(sel, "touchBegan:" | "touchMove:" | "touchEnd:" | "beginToEdit:"))
         // [2026-12-13] 宽屏:抽屉里的新手引导箭头跟着抽屉贴右(见 intercept 里的 ArrowSprite 臂)。
         || (class == "ArrowSprite" && sel == "setArrowPos:direction:")
+        // [2026-12-24 第二十轮] 活动公告板关闭时先保住自己(见 intercept 里的 ActivityBulletinLayer 臂)。
+        || (class == "ActivityBulletinLayer" && sel == "closeActionCenter")
         // [2026-11-07 第十九轮 R19-E-3] 小游戏期间 iOS 边缘系统手势延迟(见 mini_game_edge_gestures)。
         || (class == "MiniGameManager"
             && matches!(
                 sel,
-                "startMiniGame:playType:callbackTarget:select:" | "endMiniGame" | "onGetDivineDataListFailed"
+                "startMiniGame:playType:callbackTarget:select:"
+                    | "endMiniGame"
+                    | "onGetDivineDataListFailed"
+                    | "onGetDivineDataListFinished"
             ))
         // [扫描修 2026-09-15] 集成:新模块各自的粗筛(各模块保证只做字符串比较,足够廉价)。
         || crate::mole_dev::wants(class, sel)
@@ -9238,7 +9284,9 @@ fn ui43_stretch_child(env: &mut Environment, ch: id, off: f32, real_w: f32, s: &
     } else {
         msg_send(env, (kids, s.count))
     };
-    if !(cs.width * sx >= 900.0 && cs.width > 1.0 && nkids == 0) {
+    // [2026-12-24 第二十轮] 小游戏的暂停遮罩(-[MiniBase init]@0xf231c)、收礼弹框的遮罩是 1×1 的图放大成 1024×768,
+    // 以前被“宽度大于 1”挡掉,宽屏上一暂停只暗中间 1024,两侧亮着。
+    if !(cs.width * sx >= 900.0 && cs.width >= 1.0 && nkids == 0) {
         return;
     }
     let pos: CGPoint = msg_send(env, (ch, s.pos));
@@ -9388,6 +9436,18 @@ fn ui43_center_on_enter(env: &mut Environment) {
         });
         ui43_root_add(rb);
     }
+    if !already {
+        // [2026-12-24 第二十轮] 层自己的缩放绕 contentSize 中点进行,CCLayer 的 contentSize 是真实屏宽,内容却按 1024 设计宽摆放:
+        // 提示框 MessageBox 自带 1.2 倍放大,1664 宽的屏上整个框往左偏 64 点。把缩放支点挪到设计区中点;
+        // 非相对锚点的层不缩放时,锚点不影响位置。
+        let rel: bool = msg_send(env, (recv, s.rel_ap));
+        let cs: CGSize = msg_send(env, (recv, s.cs));
+        let ap: CGPoint = msg_send(env, (recv, s.ap));
+        if !rel && cs.width > UI43_W + 0.5 && (ap.x - 0.5).abs() < 0.001 {
+            let np = CGPoint { x: UI43_W / 2.0 / cs.width, y: ap.y };
+            let _: () = msg_send(env, (recv, s.set_ap, np));
+        }
+    }
     if !nested && ui43_is_kind(env, recv, "CCLayerColor") {
         ui43_extend_color_quad(env, recv, off, real_w, &s);
     } else if nested && ui43_is_kind(env, recv, "CCLayerColor") {
@@ -9407,7 +9467,13 @@ fn ui43_center_on_enter(env: &mut Environment) {
         }
     }
     if !already && !nested {
-        let children: id = msg_send(env, (recv, s.children));
+        // [2026-12-24 第二十轮] 徽章收藏夹的木框是上中下三块拼的,底块挂着计数文字、不算叶子不会被拉伸,只拉上面两块就上下错位,
+        // 所以这一页不拉伸,整页按 1024 设计宽居中(ui43_on_add_child 里同样跳过)。
+        let children: id = if ui43_is_kind(env, recv, "AchieveSystemLayer") {
+            nil
+        } else {
+            msg_send(env, (recv, s.children))
+        };
         if children != nil {
             let n: crate::mem::GuestUSize = msg_send(env, (children, s.count));
             for i in 0..n {
@@ -9417,6 +9483,7 @@ fn ui43_center_on_enter(env: &mut Environment) {
                 }
             }
         }
+        ui43_fill_fishing(env, recv, off, &s);
     }
     if ui43_debug() {
         let cn = ui43_cls_name(env, recv);
@@ -9427,6 +9494,416 @@ fn ui43_center_on_enter(env: &mut Environment) {
             cn, rb, pn,
             if nested { "NESTED(skip)" } else if already { "ROOT(done)" } else { "ROOT-SHIFT" }
         );
+    }
+    for (i, v) in saved.iter().enumerate() {
+        env.cpu.regs_mut()[i] = *v;
+    }
+}
+
+/// [2026-12-24 第二十轮] 钓鱼小游戏里把东西摆到(或移到)屏幕边外的调用点,返回地址已去 Thumb 位。
+#[inline]
+fn fishing_edge_site(lr: u32) -> bool {
+    // 每条消息都要过这一关,先用地址范围筛掉绝大多数。
+    (0x15a0e8..=0x1a44b2).contains(&lr) && matches!(
+        lr,
+        0x1a44b2 | 0x15a34e | 0x15f568 // setPosition::鱼入场、云绕回左边、潜水小人入场
+            | 0x1602c2 | 0x15ff0a | 0x16015e | 0x1601c2 // moveFishes: 第一段
+            | 0x1602e2 | 0x16017a // moveFishes: 第二段(游出屏幕)
+            | 0x1604f4 // moveFishes: 单段横穿
+            | 0x160732 | 0x160bcc // goldFishMove:、moveWasts:
+            | 0x15a0e8 | 0x15a266 // cloudsMove
+            | 0x15f652 | 0x164708 // 潜水小人游过去、游回来
+    )
+}
+
+/// [2026-12-24 第二十轮] “左左右右”里按背景图宽度或 winSize 摆东西的调用点,返回地址已去 Thumb 位。
+#[inline]
+fn washroom_edge_site(lr: u32) -> bool {
+    matches!(lr, 0x3588a8 | 0x35bd5c | 0x35bdc2)
+}
+
+/// [2026-12-24 第二十轮] “左左右右”小游戏的宽屏位置。返回 true = 消息已在这里完成。
+/// · 右边的粉色卡车摆在“背景图宽 − 100”(-[WashRoomGame setBg]@0x358640):背景换成宽版以后被推到 1746,整辆车跑出屏幕,
+///   只剩背景里的车门洞和台阶。扣掉宽版多出来的宽度,回到 924。
+/// · 海上的三条帆船漂到 winSize.宽 + 船宽 就跳回 −船宽(-[WashRoomGame updateMiniGame:]@0x35ba68),宽屏上在海面中间
+///   凭空消失又凭空冒出来。改成过了真实右边才跳、跳到真实左边外。
+fn washroom_edge_fix(env: &mut Environment, sel: SEL, sb: u32, s: &Ui43FastSels) -> bool {
+    let off = ui43_offset_x(env);
+    if off < 1.0 || !ui43_mode() {
+        return false;
+    }
+    let regs = *env.cpu.regs();
+    match regs[14] & !1u32 {
+        0x3588a8 if sb == s.set_pos => {
+            let x = f32::from_bits(regs[2]);
+            if x > UI43_W {
+                env.cpu.regs_mut()[2] = (x - (WIDE_BG_W - UI43_W)).to_bits();
+            }
+            false
+        }
+        // 只有“过没过右边”这一次读位置要扣掉右移量(stret:r0=缓冲区, r1=船)。
+        0x35bd5c if sb == s.pos => {
+            let boat: id = Ptr::from_bits(regs[1]);
+            let mut p: CGPoint = ui43_inner(env, |env| msg_send(env, (boat, sel)));
+            p.x -= off;
+            env.mem.write(MutPtr::<CGPoint>::from_bits(regs[0]), p);
+            true
+        }
+        0x35bdc2 if sb == s.set_pos => {
+            let x = f32::from_bits(regs[2]);
+            env.cpu.regs_mut()[2] = (x - off).to_bits();
+            false
+        }
+        _ => false,
+    }
+}
+
+thread_local! {
+    /// moveFishes: 第一段移动的时长被放大了多少倍;原版第二段用的是同一个时长。
+    static FISHING_LEG: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// [2026-12-24 第二十轮] 钓鱼小游戏:鱼、垃圾、云、潜水小人的进场点和退场点都是拿 winSize.宽 算在屏幕外的(原版在 4 吋 iPhone 上
+/// 就是这样自动变宽)。宽屏下 winSize 对小游戏报 1024,这些点落在画面里,鱼就从海中间冒出来、游到一半消失,小人停在右边露半截。
+/// 这里在调用处把参数换算成“拿真实屏宽 W 算”的结果,坐标仍是根层局部坐标(屏幕左边 = −off,右边 = 1024 + off):
+/// 屏幕内的目标点按比例铺开,时长按新旧路程之比放大,游动速度不变。只改寄存器,随后照常执行原方法。
+fn fishing_edge_fix(env: &mut Environment, is_move: bool) {
+    let off = ui43_offset_x(env);
+    if off < 1.0 || !ui43_mode() {
+        return;
+    }
+    let regs = *env.cpu.regs();
+    let lr = regs[14] & !1u32;
+    if !is_move {
+        let x = f32::from_bits(regs[2]);
+        let nx = match lr {
+            0x1a44b2 if x > UI43_W => x + off,
+            0x1a44b2 if x >= 0.0 => return,
+            0x1a44b2 | 0x15a34e | 0x15f568 => x - off,
+            _ => return,
+        };
+        env.cpu.regs_mut()[2] = nx.to_bits();
+        return;
+    }
+    // +[CCMoveTo actionWithDuration:position:](r2=时长, r3=x, [sp]=y)
+    let t = f32::from_bits(regs[2]);
+    let x = f32::from_bits(regs[3]);
+    let y: f32 = env.mem.read(ConstPtr::<f32>::from_bits(regs[13]));
+    let (nx, k) = match lr {
+        // 目标点落在整个屏宽上:x 按比例铺开,时长跟着路程走。鱼对象:moveFishes: 存在 [sp+0x24],另两处在 r11。
+        0x1602c2 | 0x15ff0a | 0x16015e | 0x1601c2 | 0x160732 | 0x160bcc => {
+            let fish: id = if lr == 0x160732 || lr == 0x160bcc {
+                Ptr::from_bits(regs[11])
+            } else {
+                env.mem.read(ConstPtr::<id>::from_bits(regs[13] + 0x24))
+            };
+            if fish == nil {
+                return;
+            }
+            let pos = env
+                .objc
+                .register_host_selector("position".to_string(), &mut env.mem);
+            let p: CGPoint = ui43_inner(env, |env| msg_send(env, (fish, pos)));
+            env.cpu.regs_mut()[0..4].copy_from_slice(&regs[0..4]);
+            let nx = x * (UI43_W + 2.0 * off) / UI43_W - off;
+            let (px, py) = (p.x, p.y);
+            let (d0, d1) = ((x - px).hypot(y - py), (nx - px).hypot(y - py));
+            let k = if d0 > 1.0 { d1 / d0 } else { 1.0 };
+            FISHING_LEG.with(|c| c.set(k));
+            (nx, k)
+        }
+        // 第二段的目标是 winSize.宽 − 鱼.x,鱼已经摆在真实屏幕外,目标自动正确。
+        0x1602e2 | 0x16017a => (x, FISHING_LEG.with(|c| c.get())),
+        // 单段横穿:目标同上;从左往右时原版按 winSize.宽 − 鱼.x 算路程,比真实路程少 off。
+        0x1604f4 => (x, if x > 1.0 { (x + off) / x } else { 1.0 }),
+        // 云:从左边外飘到右边外,一趟 2x − 1024。
+        0x15a0e8 | 0x15a266 => {
+            let d = 2.0 * x - UI43_W;
+            (x + off, if d > 1.0 { (d + 2.0 * off) / d } else { 1.0 })
+        }
+        // 潜水小人去程:目标 = |起点.x| + winSize.宽,起点已左移,目标自动正确。
+        0x15f652 => {
+            let d = 2.0 * x - UI43_W;
+            (x, if d > 2.0 * off + 1.0 { d / (d - 2.0 * off) } else { 1.0 })
+        }
+        // 潜水小人回程:目标是写死的 −400。
+        0x164708 => {
+            let d = UI43_W - 2.0 * x;
+            (x - off, if d > 1.0 { (d + 2.0 * off) / d } else { 1.0 })
+        }
+        _ => return,
+    };
+    let r = env.cpu.regs_mut();
+    r[2] = (t * k).to_bits();
+    r[3] = nx.to_bits();
+}
+
+/// [2026-12-24 第二十轮] 钓鱼的选关页和游戏页:海浪是 512 宽的图拼的,只够盖 1024 设计宽,宽屏两侧各缺一截(选关页两头断开,
+/// 游戏页海面时不时露出底图),用同一张图两侧各补一块(-[FishingLevelChoose init]@0x166388 给更宽的 iPhone 5 屏补第三块就是
+/// 这个做法);两丛珊瑚的图外侧是直边、本来贴着屏幕边,挪到真实屏幕边。右移量最大 409.5,小于一块浪的 512,一侧一块就够。
+/// 海浪、珊瑚只在 -[FishingGame setBg]@0x15b320 里建,没有触摸判定。只认这两个类和固定尺寸,认不出就什么都不做。
+fn ui43_fill_fishing(env: &mut Environment, recv: id, off: f32, s: &Ui43Sels) {
+    let game = ui43_is_kind(env, recv, "FishingGame");
+    if !game && !ui43_is_kind(env, recv, "FishingLevelChoose") {
+        return;
+    }
+    let children: id = msg_send(env, (recv, s.children));
+    if children == nil {
+        return;
+    }
+    let n: crate::mem::GuestUSize = msg_send(env, (children, s.count));
+    // 先收齐再动手:补图会改子节点数组。
+    let mut kids: Vec<id> = Vec::new();
+    for i in 0..n {
+        let ch: id = msg_send(env, (children, s.oai, i));
+        if ch != nil && ui43_is_kind(env, ch, "CCSprite") {
+            kids.push(ch);
+        }
+    }
+    for ch in kids {
+        let cs: CGSize = msg_send(env, (ch, s.cs));
+        let pos: CGPoint = msg_send(env, (ch, s.pos));
+        let (w, h, x, y) = (cs.width, cs.height, pos.x, pos.y);
+        if (w - 512.0).abs() < 0.5 {
+            if !game {
+                // 选关页:两块从 x=0、512 排起,照左边那块补。
+                if x.abs() < 0.5 {
+                    for nx in [-512.0f32, 1024.0] {
+                        ui43_clone_sprite(env, ch, recv, CGPoint { x: nx, y }, s);
+                    }
+                }
+                continue;
+            }
+            // 游戏页:每块浪带一块副本(在左或在右),两头各再接一块,跟着主块一起动。
+            let subs: id = msg_send(env, (ch, s.children));
+            let m: crate::mem::GuestUSize = if subs == nil {
+                0
+            } else {
+                msg_send(env, (subs, s.count))
+            };
+            if m == 0 {
+                continue;
+            }
+            let copy: id = msg_send(env, (subs, s.oai, 0 as crate::mem::GuestUSize));
+            let p: CGPoint = msg_send(env, (copy, s.pos));
+            let (px, py) = (p.x, p.y);
+            let xs = if px < 256.0 {
+                [px - 512.0, px + 1024.0]
+            } else {
+                [px - 1024.0, px + 512.0]
+            };
+            for nx in xs {
+                ui43_clone_sprite(env, copy, ch, CGPoint { x: nx, y: py }, s);
+            }
+        } else if game
+            && (w - 358.0).abs() < 0.5
+            && (h - 230.0).abs() < 0.5
+            && (x - 179.0).abs() < 2.0
+        {
+            let _: () = msg_send(env, (ch, s.set_pos, CGPoint { x: x - off, y }));
+        } else if game
+            && (w - 293.0).abs() < 0.5
+            && (h - 239.0).abs() < 0.5
+            && (x - 877.0).abs() < 2.0
+        {
+            let _: () = msg_send(env, (ch, s.set_pos, CGPoint { x: x + off, y }));
+        }
+    }
+}
+
+/// 用同一张纹理再建一块精灵,锚点与层级照抄,挂到 `parent` 的 `at` 处。
+fn ui43_clone_sprite(env: &mut Environment, src: id, parent: id, at: CGPoint, s: &Ui43Sels) {
+    let mut r = |n: &str| env.objc.register_host_selector(n.to_string(), &mut env.mem);
+    let (tex_s, make_s, z_s, add_s) = (
+        r("texture"),
+        r("spriteWithTexture:"),
+        r("zOrder"),
+        r("addChild:z:"),
+    );
+    let tex: id = msg_send(env, (src, tex_s));
+    let cls = env.objc.get_known_class("CCSprite", &mut env.mem);
+    if tex == nil || cls == nil {
+        return;
+    }
+    let sp: id = msg_send(env, (cls, make_s, tex));
+    if sp == nil {
+        return;
+    }
+    let ap: CGPoint = msg_send(env, (src, s.ap));
+    let z: i32 = msg_send(env, (src, z_s));
+    let _: () = msg_send(env, (sp, s.set_ap, ap));
+    let _: () = msg_send(env, (sp, s.set_pos, at));
+    let _: () = msg_send(env, (parent, add_s, sp, z));
+}
+
+/// [2026-12-24 第二十轮] 宽屏:拍照相框的上下两条补到左右两条。-[CameraLayer table:cellTouched:]@0xabd58 把 9000x_top.png 按
+/// 1024 宽的屏幕居中放在顶、底,横向只放大 1.05 倍(0xac1c0/0xac1ca;原版给 4 吋 iPhone 的宽屏另用 1.3 倍),左右两条却按真实宽
+/// 贴边,逻辑宽 1664 时两头各空约 200 点没有边框。有效宽加上多出来的屏宽,两头离屏幕边的距离就和 4:3 时一样。
+/// 只认把上下两条挂到相框上的两处调用(返回地址 0xac200、0xac20a)。
+fn photo_frame_fit(env: &mut Environment) {
+    let strip: id = Ptr::from_bits(env.cpu.regs()[2]);
+    let off = ui43_offset_x(env);
+    if strip == nil || off < 1.0 {
+        return;
+    }
+    let saved = [
+        env.cpu.regs()[0],
+        env.cpu.regs()[1],
+        env.cpu.regs()[2],
+        env.cpu.regs()[3],
+    ];
+    let s = ui43_sels(env);
+    let cs: CGSize = msg_send(env, (strip, s.cs));
+    if cs.width > 1.0 {
+        let sx: f32 = msg_send(env, (strip, s.sx));
+        let _: () = msg_send(env, (strip, s.set_sx, sx + 2.0 * off / cs.width));
+    }
+    for (i, v) in saved.iter().enumerate() {
+        env.cpu.regs_mut()[i] = *v;
+    }
+}
+
+/// [2026-12-24 第二十轮] 宽屏:拍照相框的抽屉。-[CameraLayer initVipPhotoFrame]@0xaac78 把列表的可见宽写死成 5 格
+/// (1045,从 x=70 起),4:3 时正好铺到屏幕外,第六个相框要往左拖才露出来;宽屏上六个全看得见,第六个却在可见宽以外,
+/// 点了没反应。可见宽改成抽屉两头包角之间的真实宽度(屏宽 − 140),放得下时照原版的写法关掉拖动。抽屉顶边的木纹条是
+/// 4 点宽的图固定放大 300 倍(0xab00e,共 1200),宽屏上两头各缺一截,补到屏宽。两处调用:建表(返回地址 0xab1d2,
+/// r3=可见宽)和装数据(0xab372,r11=CameraLayer,这时抽屉的各块都已挂好)。4:3 不变。
+fn photo_list_fit(env: &mut Environment, lr: u32) {
+    let win_w = UI43_W + 2.0 * ui43_offset_x(env);
+    let view_w = win_w - 140.0;
+    let regs = *env.cpu.regs();
+    if lr == 0xab1d2 {
+        if view_w > f32::from_bits(regs[3]) {
+            env.cpu.regs_mut()[3] = view_w.to_bits();
+        }
+        return;
+    }
+    let table: id = Ptr::from_bits(regs[0]);
+    let layer: id = Ptr::from_bits(regs[11]);
+    if win_w < UI43_W + 1.0 || table == nil || layer == nil || !ui43_is_kind(env, layer, "CameraLayer") {
+        return;
+    }
+    let ivar = |name: &str| -> id {
+        match env.objc.object_lookup_ivar(&env.mem, layer, &name.to_string()) {
+            Some(slot) => env.mem.read(slot.cast()),
+            None => nil,
+        }
+    };
+    let (drawer, frames) = (ivar("frameNode_"), ivar("photoFrameArray_"));
+    if drawer == nil || frames == nil {
+        return;
+    }
+    let s = ui43_sels(env);
+    let children: id = msg_send(env, (drawer, s.children));
+    let n: u32 = msg_send(env, (children, s.count));
+    for i in 0..n {
+        let child: id = msg_send(env, (children, s.oai, i));
+        let cs: CGSize = msg_send(env, (child, s.cs));
+        let sx: f32 = msg_send(env, (child, s.sx));
+        if sx == 300.0 && cs.width > 0.0 && cs.width * sx < win_w {
+            let _: () = msg_send(env, (child, s.set_sx, win_w / cs.width));
+        }
+    }
+    let cell_class = env.objc.get_known_class("PhotoFrameCell", &mut env.mem);
+    let cell_size = env.objc.register_host_selector("cellSize".to_string(), &mut env.mem);
+    let drag = env.objc.register_host_selector("Drag:".to_string(), &mut env.mem);
+    let cell: CGSize = msg_send(env, (cell_class, cell_size));
+    let cells: u32 = msg_send(env, (frames, s.count));
+    if cells as f32 * cell.width <= view_w {
+        let _: () = msg_send(env, (table, drag, false));
+    }
+    env.cpu.regs_mut()[0..4].copy_from_slice(&regs[0..4]);
+}
+
+/// [2026-12-24 第二十轮] 宽屏:进村时把镜头夹进可活动范围。-[VillageLayer resetPosAndZoom]@0x338b8 把初始位置写死在 x=−1438
+/// (按 1024 宽的屏幕定的),而没扩过地的村庄可活动范围只有 x 540~2400(-[VillageLayer setAreas]@0x33bb4)。1664 宽的屏幕
+/// 右边多露出约 700 点,房子全挤在左边;玩家第一次拖地图时原版 checkBounding 一夹,整个画面猛跳一大截。4:3 只差 62 点,不动。
+/// 挂在 initIconParent 上:两条载入路径(0x205dc、0x20a64)都是 resetPosAndZoom → setBkg → initIconParent。夹位置用原版自己的
+/// checkBounding;可活动范围查不到或比屏幕窄时不动。修改器的「视角归位」走同一处。
+pub fn village_view_clamp(env: &mut Environment, layer: id) {
+    let off = ui43_offset_x(env);
+    if layer == nil || off < 1.0 {
+        return;
+    }
+    let s_area = env.objc.register_host_selector("curVisibleArea".to_string(), &mut env.mem);
+    let s_scale = env.objc.register_host_selector("scale".to_string(), &mut env.mem);
+    let s_check = env.objc.register_host_selector("checkBounding".to_string(), &mut env.mem);
+    let area: CGRect = msg_send(env, (layer, s_area));
+    let scale: f32 = msg_send(env, (layer, s_scale));
+    if area.size.width * scale + 0.5 < UI43_W + 2.0 * off || area.size.height * scale + 0.5 < 768.0 {
+        return;
+    }
+    let _: () = msg_send(env, (layer, s_check));
+}
+
+/// [2026-12-24 第二十轮] 宽屏:拍照界面的相机按钮(快门)放回右上角木牌上。-[CameraLayer init]@0xaa2a8 把木牌贴着 winSize
+/// 右上角摆,按钮的 x 却写死成 885+半宽(0xaa6d4,按 1024 宽算),宽屏下木牌空着、按钮落在画面中间。写绝对值,重复进场无害。
+fn camera_button_align(env: &mut Environment) {
+    let layer: id = Ptr::from_bits(env.cpu.regs()[0]);
+    let off = ui43_offset_x(env);
+    if layer == nil || off < 1.0 {
+        return;
+    }
+    let Some(slot) = env.objc.object_lookup_ivar(&env.mem, layer, &"item1".to_string()) else {
+        return;
+    };
+    let button: id = env.mem.read(slot.cast());
+    if button == nil {
+        return;
+    }
+    let saved = [
+        env.cpu.regs()[0],
+        env.cpu.regs()[1],
+        env.cpu.regs()[2],
+        env.cpu.regs()[3],
+    ];
+    let s = ui43_sels(env);
+    let cs: CGSize = msg_send(env, (button, s.cs));
+    let pos_sel = env.objc.register_host_selector("position".to_string(), &mut env.mem);
+    let set_pos = env.objc.register_host_selector("setPosition:".to_string(), &mut env.mem);
+    let pos: CGPoint = msg_send(env, (button, pos_sel));
+    let x = 885.0 + cs.width / 2.0 + 2.0 * off;
+    let _: () = msg_send(env, (button, set_pos, CGPoint { x, y: pos.y }));
+    for (i, v) in saved.iter().enumerate() {
+        env.cpu.regs_mut()[i] = *v;
+    }
+}
+
+/// [2026-12-24 第二十轮] 拍完照的分享页(SharedInterfaceLayer,布局表 share-iPad.plist):左右两根垂下来的藤蔓 share_1.png
+/// 贴着 4:3 屏幕的两个上角(x=180 / 847,图宽 361),图的外侧本来就是切齐的。整层居中以后它们停在画面中间,露出两道竖直的切口。
+/// 挪回真实屏幕的左右上角。每次进场都写绝对坐标,反复进出、折叠屏换比例都不会越挪越远。
+fn shared_vines_align(env: &mut Environment) {
+    let layer: id = Ptr::from_bits(env.cpu.regs()[0]);
+    if layer == nil {
+        return;
+    }
+    let off = ui43_offset_x(env);
+    let saved = [
+        env.cpu.regs()[0],
+        env.cpu.regs()[1],
+        env.cpu.regs()[2],
+        env.cpu.regs()[3],
+    ];
+    let s = ui43_sels(env);
+    let mut host_sel = |name: &str| env.objc.register_host_selector(name.to_string(), &mut env.mem);
+    let (children_sel, count, at) = (host_sel("children"), host_sel("count"), host_sel("objectAtIndex:"));
+    let (pos_sel, set_pos) = (host_sel("position"), host_sel("setPosition:"));
+    let children: id = msg_send(env, (layer, children_sel));
+    let n: u32 = if children == nil { 0 } else { msg_send(env, (children, count)) };
+    for i in 0..n {
+        let child: id = msg_send(env, (children, at, i));
+        if child == nil || !ui43_is_kind(env, child, "CCSprite") {
+            continue;
+        }
+        let cs: CGSize = msg_send(env, (child, s.cs));
+        if (cs.width - 361.0).abs() > 1.5 || (cs.height - 369.0).abs() > 1.5 {
+            continue;
+        }
+        let pos: CGPoint = msg_send(env, (child, pos_sel));
+        let x = if pos.x < UI43_W / 2.0 { 180.0 - off } else { 847.0 + off };
+        if (pos.x - x).abs() > 0.5 {
+            let _: () = msg_send(env, (child, set_pos, CGPoint { x, y: pos.y }));
+        }
     }
     for (i, v) in saved.iter().enumerate() {
         env.cpu.regs_mut()[i] = *v;
@@ -9491,7 +9968,7 @@ fn ui43_on_add_child(env: &mut Environment) {
         return;
     }
     let off = ui43_offset_x(env);
-    if off < 1.0 {
+    if off < 1.0 || ui43_is_kind(env, recv, "AchieveSystemLayer") {
         return;
     }
     let real_w = UI43_W + off * 2.0;
@@ -9622,6 +10099,7 @@ struct Ui43FastSels {
     to_node: u32,
     to_node_ar: u32,
     to_ui: u32,
+    move_to: u32,
 }
 fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
     thread_local! {
@@ -9647,6 +10125,7 @@ fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
                 to_node: r("convertToNodeSpace:"),
                 to_node_ar: r("convertToNodeSpaceAR:"),
                 to_ui: r("convertToUI:"),
+                move_to: r("actionWithDuration:position:"),
             }
         })
     })
@@ -9656,7 +10135,11 @@ fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
 /// 没有任何登记对象时只付一次原子读;命中选择子之后才去读寄存器。`from_host` 见 [UI43_ROOTS] 注释。
 /// 返回 true = 消息已在宿主侧完成(不再派发)。
 pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool {
-    if UI43_ROOTS_LEN.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
+    // 钓鱼、左左右右在 init 里就摆好了东西,那时根层还没登记,所以按返回地址另外放行。
+    let lr = env.cpu.regs()[14] & !1u32;
+    let fishing = fishing_edge_site(lr);
+    let washroom = washroom_edge_site(lr);
+    if !fishing && !washroom && UI43_ROOTS_LEN.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
         return false;
     }
     let s = ui43_fast_sels(env);
@@ -9679,6 +10162,13 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
     // 宿主发起 / 本模块正在转发:一律看真实坐标。
     if from_host || ui43_inner_active(env) {
         return false;
+    }
+    if fishing && (sb == s.set_pos || sb == s.move_to) {
+        fishing_edge_fix(env, sb == s.move_to);
+        return false;
+    }
+    if washroom {
+        return washroom_edge_fix(env, sel, sb, &s);
     }
     let kind = if sb == s.pos {
         1
@@ -9843,20 +10333,22 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
         }
     }
 }
-/// [MoleWorld 宽屏适配·UI 4:3 虚拟化] MOLE_UI43=1 是否开启(winSize 返回 1024x768)。仅解析一次。
+/// [MoleWorld 宽屏适配·UI 4:3 虚拟化] MOLE_UI43=1 是否开启(winSize 返回 1024x768)。环境变量只解析一次。
 fn ui43_mode() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     // [同步 iOS 2026-09-16] 移植自 iOS 分支 c9ad2b6:桌面靠启动器 export MOLE_UI43=1;iOS 没有环境变量,
     // 宽屏(--fill-screen 算出的逻辑屏比 4:3 宽)时自动开。MOLE_UI43=0/1 仍可覆盖。
     // [2026-10-05 v0.0.8] 安卓同 iOS:入口已带 --fill-screen,也没有环境变量,宽屏时自动开(否则 UI 弹框贴左)。桌面默认值不变。
-    *S.get_or_init(|| {
-        std::env::var("MOLE_UI43")
-            .map(|v| v != "0")
-            .unwrap_or_else(|_| {
-                cfg!(any(target_os = "ios", target_os = "android"))
-                    && crate::window::is_widescreen()
-            })
-    })
+    match *FORCED.get_or_init(|| std::env::var("MOLE_UI43").ok().map(|v| v != "0")) {
+        Some(forced) => forced,
+        // [2026-12-24 第二十轮] 是否宽屏不缓存:手机、平板的逻辑屏在游戏读屏幕尺寸之前还会按画布重算(先竖后横、信箱窗口、
+        // 分屏里启动),而本函数从第一条消息起就被粗筛调用;以前那时算一次就定死,之后逻辑屏变宽,弹框会整局贴左。
+        None => {
+            (cfg!(any(target_os = "ios", target_os = "android"))
+                || crate::window::test_canvas_active())
+                && crate::window::is_widescreen()
+        }
+    }
 }
 
 /// [扫描修 2026-09-15] F9-4/F9-8 取游戏本地化文案:[[NSBundle mainBundle] localizedStringForKey:key value:@"" table:nil]
@@ -10796,6 +11288,17 @@ fn island_apply_min_zoom(env: &mut Environment) {
 /// 只剩帧率那么多,快划更容易漏切。小游戏里恢复成合并之前(1.0.1)的逐条下发。
 pub static MINI_GAME_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// [2026-12-24 第二十轮] 占卜的奖池已经取到(onGetDivineDataListFinished 之后),直到下一次进占卜屋。
+///
+/// 原版缺口:-[MiniGameManager enterMiniGame:stage:]@0xf41ba 进占卜屋时排一个 8 秒的取奖池超时
+/// (onGetDivineDataListFailed),奖池取到后不注销,退出占卜屋也不注销,到点照样执行 0xf4a4c setGameMode:1 与
+/// 0xf4a66 setIsInteractEnabled:1。两个后果:
+/// - 占卜途中模式从 5(小游戏)变成 1(普通),枯萎弹窗 -[WiltWarningLayer open](只在模式 1 时弹)盖到占卜画面上;没关掉它
+///   就点「拿走所有奖励」,Porter 见有弹层拒绝上手,奖品一件都摆不出来,全丢;
+/// - 进门又马上退出、8 秒内开始搬动别的建筑,模式从 2(移动)变成 1,确认按钮走成「新建」,旁边多出一座。
+/// 奖池已到时吞掉这两次改状态;超时回调里的自我注销、收起转圈照常;奖池真没到时标志为假,原版的超时恢复不变。
+static DIVINE_LIST_OK: AtomicBool = AtomicBool::new(false);
+
 fn mini_game_edge_gestures(starting: bool) {
     MINI_GAME_ACTIVE.store(starting, O);
     #[cfg(target_os = "ios")]
@@ -10811,10 +11314,29 @@ fn mini_game_edge_gestures(starting: bool) {
     log!("[小游戏] {}", if starting { "进场" } else { "退场" });
 }
 
+/// [2026-12-24 第二十轮] 让某个参数寄存器里的对象活到本次事件结束(自动释放池排空时才析构),真方法照常执行。
+/// 用途:原版有几处先把对象移出唯一持有者、再读它的成员。iOS 上刚释放的内存内容还在,碰巧读得到;touchHLE 释放即清零,读到 0。
+fn keep_alive_for_guest(env: &mut Environment, reg: usize) {
+    let r = env.cpu.regs();
+    let saved = [r[0], r[1], r[2], r[3]];
+    let obj: id = Ptr::from_bits(saved[reg]);
+    if obj != nil {
+        retain(env, obj);
+        autorelease(env, obj);
+    }
+    env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+}
+
 pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     if class == "MiniGameManager" {
         if sel == "startMiniGame:playType:callbackTarget:select:" {
             mini_game_edge_gestures(true);
+            // 7 = 占卜(见 DIVINE_LIST_OK)。别的小游戏不清:刚离开占卜屋时那个超时可能还没到点。
+            if env.cpu.regs()[2] == 7 {
+                DIVINE_LIST_OK.store(false, O);
+            }
+        } else if sel == "onGetDivineDataListFinished" {
+            DIVINE_LIST_OK.store(true, O);
         } else if sel == "endMiniGame" {
             mini_game_edge_gestures(false);
         } else if sel == "onGetDivineDataListFailed" {
@@ -10839,6 +11361,55 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
         && env.cpu.regs()[14] & !1u32 == 0xf44b2
     {
         mini_game_edge_gestures(false);
+    }
+    // [2026-12-24 第二十轮] 奖池已到,吞掉没注销的占卜超时定时器改的两处状态(见 DIVINE_LIST_OK)。
+    if class == "GameManager" && DIVINE_LIST_OK.load(O) {
+        let lr = env.cpu.regs()[14] & !1u32;
+        if (sel == "setGameMode:" && lr == 0xf4a50)
+            || (sel == "setIsInteractEnabled:" && lr == 0xf4a6a)
+        {
+            log!("[占卜] 奖池已取到,忽略 8 秒超时回调的 {}", sel);
+            return true;
+        }
+    }
+    // [2026-12-24 第二十轮] 活动公告板领奖(或点确定)后活动中心关不掉、中间一片空白:-[ActivityBulletinLayer closeActionCenter]
+    // @0x3a8c78 先用 detach(0x3a8c8c)把自己移出父节点——那是唯一的持有者,当场析构清零——再读 selector_/target_(0x3a8cb4 起)
+    // 去通知 -[ActionCenterLayer closeActionLayer],读到 0,收尾(注销触摸、恢复村庄界面)整个没跑。先保住它。
+    if class == "ActivityBulletinLayer" && sel == "closeActionCenter" {
+        keep_alive_for_guest(env, 0);
+        return false;
+    }
+    // [2026-12-24 第二十轮] 漂流瓶点开后奖励到账、瓶子图却留在村里:-[Object processTouched]@0x3e100 在 0x3e3fe 先把自己移出
+    // 物件表(唯一的持有者),再在 0x3e440 读精灵指针去移除图片,读到 0。不 return,removeObject: 的其它处理照常。
+    if class == "ObjectManager"
+        && sel == "removeObject:"
+        && env.cpu.regs()[14] & !1u32 == 0x3e402
+    {
+        keep_alive_for_guest(env, 2);
+    }
+    // [2026-12-24 第二十轮] 占卜一次抽到多件物品时逐件摆放。-[VillageMenuLayer onAddAllDivineGifts]@0x62cd4 把当前这件
+    // 交给 Porter 后先 removeObjectAtIndex:(0x62e6a,数组是奖品唯一的持有者,当场释放),再向它要编号去问
+    // canBeEditedObject:(0x62e9a),是就停下等玩家确认,确认后才接下一件。iOS 上刚释放的内存内容还在,读得到编号;
+    // touchHLE 释放即清零,对象变成空、编号读成 0,canBeEditedObject:0 返回否,原版以为这件不用摆,马上接着取下一件:
+    // 前一件被顶掉,成了染红、点不动、不进存档的残影。这里把编号换回同一方法 0x62d7a 已记下的 cuObjectId_。
+    // Porter 手上确实有东西才换:有弹层时上手会被拒绝,仍答「是」就会永远等一个不存在的确认。
+    if class == "ObjectManager" && sel == "canBeEditedObject:" {
+        let (this, id, lr) = {
+            let r = env.cpu.regs();
+            (r[4], r[2], r[14] & !1u32)
+        };
+        if lr == 0x62e9e && id == 0 {
+            let holding = peek_u32(env, 0xb40968)
+                .filter(|&porter| porter != 0)
+                .and_then(|porter| peek_ivar(env, porter, 0xb03284))
+                .is_some_and(|sprite| sprite != 0);
+            let current = peek_ivar(env, this, 0xb035a8).unwrap_or(0);
+            log!("[占卜] 逐件摆放:当前物件 {},Porter 已拿起:{}", current, holding);
+            if holding {
+                env.cpu.regs_mut()[2] = current;
+            }
+        }
+        return false;
     }
     if (class == "Porter" || class == "NewScenePorter")
         && (sel == "touchBegan:" || sel == "touchMove:" || sel == "touchEnd:")
@@ -10992,11 +11563,37 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     // 永远 return false 让真 onEnter 继续跑(只是顺手改了 position)。
     if sel == "onEnter" && ui43_mode() {
         // [2026-10-24 iPhone Duo] 标题页按钮菜单挂在宽版底图下,先把菜单原点拉回屏幕左边(见 main_menu_wide_align)。
-        if class == "MainMenuScene" {
-            main_menu_wide_align(env);
+        match class {
+            "MainMenuScene" => main_menu_wide_align(env),
+            "CameraLayer" => camera_button_align(env),
+            "SharedInterfaceLayer" => shared_vines_align(env),
+            _ => {}
         }
         ui43_center_on_enter(env);
         return false;
+    }
+    if class == "VillageLayer" && sel == "initIconParent" {
+        let saved = [
+            env.cpu.regs()[0],
+            env.cpu.regs()[1],
+            env.cpu.regs()[2],
+            env.cpu.regs()[3],
+        ];
+        village_view_clamp(env, Ptr::from_bits(saved[0]));
+        for (i, v) in saved.iter().enumerate() {
+            env.cpu.regs_mut()[i] = *v;
+        }
+        return false;
+    }
+    // 客服页的反馈网页早已关停,永远等不到关闭回调 onFeedbackViewClosed 来恢复:不停画面(0x3a4b44 等四处)。
+    if class == "CustomerServiceLayer" && sel == "pauseGame" {
+        return true;
+    }
+    if class == "CCTableView" && ui43_mode() {
+        let lr = env.cpu.regs()[14] & !1u32;
+        if (sel == "tableViewWithDataSource:size:" && lr == 0xab1d2) || (sel == "reloadData" && lr == 0xab372) {
+            photo_list_fit(env, lr);
+        }
     }
     // [2026-09-16] 宽屏宽版底图按设计锚点对齐(见 wide_bg_align_on_add_child);不 return,下面的 UI43 臂照常处理。
     if sel == "addChild:z:tag:" && crate::window::is_widescreen() {
@@ -11004,6 +11601,10 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     }
     // [MoleWorld 宽屏适配·居中偏移 v2] 已右移根层收到迟到的全宽背景子节点 → 当场拉伸铺满(见 ui43_on_add_child)。
     if ui43_mode() && (sel == "addChild:" || sel == "addChild:z:" || sel == "addChild:z:tag:") {
+        // 拍照相框的上下两条(见 photo_frame_fit)。
+        if sel == "addChild:" && matches!(env.cpu.regs()[14] & !1u32, 0xac200 | 0xac20a) {
+            photo_frame_fit(env);
+        }
         ui43_on_add_child(env);
         return false;
     }

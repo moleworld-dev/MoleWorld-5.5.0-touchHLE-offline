@@ -7,7 +7,7 @@
 
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_animation::ca_eagl_layer::{
-    find_fullscreen_eagl_layer, get_pixels_vec_for_presenting, present_pixels,
+    find_fullscreen_eagl_layer_and_rotation, get_pixels_vec_for_presenting, present_pixels,
 };
 use crate::frameworks::core_graphics::{CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::get_static_str;
@@ -16,6 +16,7 @@ use crate::gles::gles11_raw as gles11; // constants only
 use crate::gles::gles11_raw::types::*;
 use crate::gles::present::{present_frame, FpsCounter};
 use crate::gles::{create_gles1_ctx, gles1_on_gl2, GLESContext, GLES};
+use crate::matrix::Matrix;
 use crate::mem::MutPtr;
 use crate::objc::{id, msg, nil, objc_classes, release, retain, ClassExports, HostObject};
 use crate::options::Options;
@@ -305,7 +306,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             .count_frame(format_args!("EAGLContext {this:?}"));
     }
 
-    let fullscreen_layer = find_fullscreen_eagl_layer(env);
+    let fullscreen = find_fullscreen_eagl_layer_and_rotation(env);
+    let fullscreen_layer = fullscreen.map_or(nil, |(layer, _)| layer);
 
     // Unclear from documentation if this method requires the context to be
     // current, but it would be weird if it didn't?
@@ -353,7 +355,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     // We're presenting to the opaque CAEAGLLayer that covers the screen.
     // We can use the fast path where we skip composition and present directly.
-    if drawable == fullscreen_layer {
+    if let Some((_, layer_rotation)) = fullscreen.filter(|&(layer, _)| layer == drawable) {
         log_dbg!(
             "Layer {:?} is the fullscreen layer, presenting renderbuffer {:?} directly (fast path).",
             drawable,
@@ -361,8 +363,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         );
         // re-borrow
         unsafe {
-            present_renderbuffer(env);
+            present_renderbuffer(env, layer_rotation);
         }
+        env.framework_state.opengles.direct_frame = Some((renderbuffer, drawable));
     } else {
         if fullscreen_layer != nil {
             // If there's a single layer that covers the screen, and this isn't
@@ -400,7 +403,9 @@ pub const CLASSES: ClassExports = objc_classes! {
             }
         };
         present_pixels(env, drawable, pixels_vec, width, height);
+        env.framework_state.opengles.direct_frame = None;
     }
+    log_frame_rate(drawable == fullscreen_layer);
 
     if let Some(sleep_for) = sleep_for {
         env.sleep(sleep_for);
@@ -1020,7 +1025,7 @@ pub(crate) unsafe fn present_composited_pixels_in_guest_view(
 /// (which should be provided by the app) to a texture and presents it with
 /// [present_frame], trying to avoid noticeably modifying OpenGL ES state while
 /// doing so. The front and back buffers are then swapped.
-unsafe fn present_renderbuffer(env: &mut Environment) {
+unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>) {
     // [MoleWorld iOS · 诊断] 轻量出帧计数,【release 也开】(不带 cfg 门)。卡死时从设备日志看这条:
     // [FRAME] 仍在增长 = 每帧还在出帧(渲染慢/内存压力,非单帧 CPU 死循环);停滞 = guest 卡在一次
     // drawScene 从不返回 present(CPU 死循环)。用于决定性区分"CPU 死循环 vs OOM"。开销:每帧一次
@@ -1056,9 +1061,17 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
     // window.rotation_matrix()(LandscapeRight=+90°)会把画面再转 90° = 横躺。改用 identity 直接
     // 呈现。桌面保持原 device 旋转(present_frame 桌面分支走矩阵形式,行为已验证、不回归)。
     #[cfg(target_os = "ios")]
-    let rotation_matrix = crate::matrix::Matrix::<2>::identity();
+    let rotation_matrix = {
+        let _ = layer_rotation;
+        Matrix::<2>::identity()
+    };
+    // 其它平台:图层自身的旋转与窗口方向的旋转相乘,横屏游戏两者正好抵消。只用窗口方向的话画面会侧倒。
     #[cfg(not(target_os = "ios"))]
-    let rotation_matrix = env.window.as_mut().unwrap().rotation_matrix();
+    let rotation_matrix = {
+        let window_rotation = env.window.as_mut().unwrap().rotation_matrix();
+        let [[a, b], [c, d]] = *layer_rotation.multiply(&window_rotation).columns();
+        Matrix::<2>::from_columns([[a.round(), b.round()], [c.round(), d.round()]])
+    };
     // [2026-10-06 第十轮 R10-A2] 合成器备好了浮层画布、且这次找全屏层时确实跳过了浮层,就叠加上去
     // (浮层画布是竖屏画布,用窗口方向的旋转)。浮层刚消失时 skipped_overlays 已为空,不会叠出残影。
     #[cfg(target_os = "ios")]
@@ -1200,6 +1213,17 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
         );
     }
     } // end `if !reusable`(纹理参数只在新建时设一次)
+    // 不带旋转时坐标都在 0~1,夹住边缘;带旋转时坐标会越界,必须保持重复(见 present_frame)。
+    #[cfg(not(target_os = "ios"))]
+    {
+        let wrap = if rotation_matrix == Matrix::<2>::identity() {
+            gles11::CLAMP_TO_EDGE
+        } else {
+            gles11::REPEAT
+        };
+        gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_S, wrap as _);
+        gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_T, wrap as _);
+    }
 
     // Clean up the framebuffer object since we no longer need it.
     // This also sets the framebuffer bindings back to zero, so rendering
@@ -1251,4 +1275,79 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
     gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, old_framebuffer);
 
     // { let err = gles.GetError(); if err != 0 { panic!("{:#x}", err); } }
+}
+
+/// 合成器要重新出画面(弹窗、输入框盖上来)而上一帧是直接上屏的:图层里没有那一帧的像素,先从游戏的渲染缓冲
+/// 补读一份,否则底下会闪一帧旧画面或黑屏。运行循环里合成排在游戏画下一帧之前,渲染缓冲里正是屏幕上那一帧。
+pub fn refresh_direct_frame(env: &mut Environment) {
+    let Some((renderbuffer, layer)) = env.framework_state.opengles.direct_frame.take() else {
+        return;
+    };
+    let Some(context) = *env
+        .framework_state
+        .opengles
+        .current_ctx_for_thread(env.current_thread)
+    else {
+        return;
+    };
+    let still_bound = env
+        .objc
+        .borrow::<EAGLContextHostObject>(context)
+        .renderbuffer_drawable_bindings
+        .borrow()
+        .get(&renderbuffer)
+        == Some(&layer);
+    if !still_bound {
+        return;
+    }
+    let pixels_vec = get_pixels_vec_for_presenting(env, layer);
+    let (pixels_vec, width, height) = {
+        let mut gles = super::sync_context(
+            &mut env.framework_state.opengles,
+            &mut env.objc,
+            env.window.as_mut().unwrap(),
+            env.current_thread,
+        );
+        unsafe {
+            let old: GLuint = get_int(gles.as_mut(), gles11::RENDERBUFFER_BINDING_OES) as _;
+            gles.BindRenderbufferOES(gles11::RENDERBUFFER_OES, renderbuffer);
+            let result = read_renderbuffer(gles.as_mut(), pixels_vec);
+            gles.BindRenderbufferOES(gles11::RENDERBUFFER_OES, old);
+            result
+        }
+    };
+    present_pixels(env, layer, pixels_vec, width, height);
+}
+
+/// 每分钟往日志里记一次平均帧率和走了哪条路,玩家反馈「卡」时日志里才有数字可看。
+fn log_frame_rate(direct: bool) {
+    use std::cell::Cell;
+    thread_local! {
+        /// (起点, 上一帧, 直接上屏帧数, 经合成器帧数)
+        static STATS: Cell<Option<(Instant, Instant, u32, u32)>> = const { Cell::new(None) };
+    }
+    let now = Instant::now();
+    // 隔了 5 秒以上没有新帧(切过后台)就重新计。
+    let (start, _, mut directs, mut composed) = STATS
+        .with(|s| s.get())
+        .filter(|&(_, last, ..)| now.duration_since(last) < Duration::from_secs(5))
+        .unwrap_or((now, now, 0, 0));
+    if direct {
+        directs += 1;
+    } else {
+        composed += 1;
+    }
+    let seconds = now.duration_since(start).as_secs_f32();
+    if seconds < 60.0 {
+        STATS.with(|s| s.set(Some((start, now, directs, composed))));
+        return;
+    }
+    log!(
+        "[帧率] 最近 {:.0} 秒平均 {:.1} 帧/秒(直接上屏 {} 帧,经合成器 {} 帧)",
+        seconds,
+        (directs + composed) as f32 / seconds,
+        directs,
+        composed
+    );
+    STATS.with(|s| s.set(Some((now, now, 0, 0))));
 }

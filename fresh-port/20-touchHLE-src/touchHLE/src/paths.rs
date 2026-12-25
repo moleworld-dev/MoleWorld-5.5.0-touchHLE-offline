@@ -266,6 +266,20 @@ pub fn user_data_base_path() -> Cow<'static, Path> {
     }
 }
 
+/// [2026-12-24 第二十轮] 拍的照片放哪。macOS 的 .app 版数据目录在默认隐藏的「资源库」里,玩家找不到,改放系统「图片」文件夹;
+/// 其余平台放数据目录的 screenshots(Windows、Linux 就在游戏文件夹里;安卓、iOS 再由系统接口交给相册)。
+pub fn photos_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if get_macos_bundled_resources_path().is_some() {
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home).join("Pictures").join("摩尔庄园HD");
+            }
+        }
+    }
+    user_data_base_path().join("screenshots")
+}
+
 /// Get a URI that can be used to open a file manager or similar for the path
 /// that [user_data_base_path] represents.
 pub fn url_for_opening_user_data_dir() -> Result<String, String> {

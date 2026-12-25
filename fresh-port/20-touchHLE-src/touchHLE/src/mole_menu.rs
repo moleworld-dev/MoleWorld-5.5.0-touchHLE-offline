@@ -976,8 +976,9 @@ fn build(env: &mut Environment, fade: bool) {
     };
     () = msg![env; container setCenter:center];
 
+    // [2026-12-24 第二十轮] alloc 的那份引用归 MENU,remove_container 里配对释放。原来这里又多加了一次,
+    // 菜单每开一次、数字键盘每按一下,就把整页一百来个标签连同绘图缓冲漏掉。
     () = msg![env; window addSubview:container];
-    retain(env, container);
 
     if fade {
         // Fade the menu in via the (now-restored) legacy UIView animation block.
@@ -1235,6 +1236,16 @@ fn run_action(env: &mut Environment, action: Action) {
             if obj == nil {
                 log!("[MOLEMENU] {} {} == nil", class, shared);
                 return;
+            }
+            // [2026-12-24] 原版 -[CommonEffectController formDayToNight]@0x321d20 先看「夜色特效」开关,关着(新装默认)就直接返回,
+            // 点「切到夜晚」没有任何反应。点了就是要看夜景:先照标题页设置把开关打开。
+            if method == "formDayToNight" {
+                let settings = game_singleton(env, "GameSettings", "sharedInstance");
+                if settings != nil {
+                    let set_off = sel(env, "setIsNightEffectOff:");
+                    let off = false;
+                    let _: () = msg_send(env, (settings, set_off, off));
+                }
             }
             let s = sel(env, method);
             let _: () = msg_send(env, (obj, s));
@@ -1774,6 +1785,18 @@ fn mini_game(env: &mut Environment, id_: i32) {
     //   菜单触摸在运行循环里处理,不在帧栈上,可以发消息;sharedInstance 原版各入口也是直接调的。
     if refuse_while_placing(env, &format!("小游戏 {}", id_)) {
         return;
+    }
+    // [2026-12-24 第二十轮] 枯萎提示、任务等弹层开着时也不召唤:原版这时点不到建筑([WrapperManager isLogicLayersOpen]
+    //   @0x260b84)。占卜屋若带着弹层进去,出来后 Porter 拒绝上手,抽到的奖品一件都摆不出来就没了。
+    let wm = game_singleton(env, "WrapperManager", "sharedManager");
+    if wm != nil {
+        let s = sel(env, "isLogicLayersOpen");
+        let open: u8 = msg_send(env, (wm, s));
+        if open != 0 {
+            log!("[MOLEMENU] 拒绝小游戏 {}:游戏弹层开着", id_);
+            set_toast("游戏里还开着弹窗:请先关掉,再用修改器".to_string());
+            return;
+        }
     }
     let mgr = game_singleton(env, "MiniGameManager", "shareInstance");
     if mgr == nil {

@@ -161,6 +161,11 @@ fn track_touch_shadow(env: &mut Environment, event: &crate::window::Event) {
     }
 }
 
+/// [2026-12-24 第二十轮] 还有手指按着(重新排版要等手都抬起)。
+pub(crate) fn any_touch_down(env: &Environment) -> bool {
+    !env.framework_state.uikit.touch_shadow.is_empty()
+}
+
 /// [补完 2026-09-15] 切后台挂起前:把仍按着的手指以取消结束(UITouchPhaseCancelled →
 /// touchesCancelled:withEvent:,与真机来电/切后台时 UIKit 的做法一致)。
 /// 根因:挂起期间真实的抬起事件被丢弃(安卓切走时 SDL 才补发的 FingerUp 也在其中),不收尾的话回来后
@@ -293,11 +298,15 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
                     );
                 }
             }
-            crate::mole_diag::Inject::Suspend(secs) => {
+            crate::mole_diag::Inject::Suspend(secs, canvas) => {
                 // [补完 2026-09-15] 无头验证切后台:走与 Android `Event::AppWillResignActive` 完全相同的
                 // 失活→挂起→激活 路径(ui_application::suspend_app),只是挂起的结束条件换成计时到点
                 // (桌面上没有 SDL 前后台事件)。这里与上面分发触摸同在 run loop 顶部,可以安全发 msg_send。
                 log!("[生命周期] 收到注入命令 suspend {}s", secs);
+                if let Some((w, h)) = canvas {
+                    // 尺寸事件留在队列里,由挂起循环收走,与真机后台开合时一样。
+                    env.on_parent_stack_in_coroutine(move |window, _| window.resize_test_canvas(w, h));
+                }
                 ui_application::suspend_app(
                     env,
                     crate::window::SuspendEnd::Timer(std::time::Duration::from_secs_f32(secs)),
@@ -399,8 +408,8 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
                     //    模拟器线程停在循环里,不跑 guest、不渲染,不需要额外的 GL 闸门;恢复失败
                     //    (SDL_RENDER_DEVICE_RESET)则存档后退出;
                     // ③ LogoLayer/LoadingScene 场景下不发生命周期回调(原版失活会 exit(0)),只挂起;
-                    // ④ [补完 2026-09-15] 上游说的"音频不暂停":宿主 OpenAL 混音线程不随模拟器线程挂起,
-                    //    挂起前把游戏的 CocosDenshion 静音、回前台再解除(不管发没发回调),循环音效不会在后台一直响。
+                    // ④ 上游说的"音频不暂停":宿主 OpenAL 混音线程不随模拟器线程挂起,挂起前停掉全部播放设备、
+                    //    回前台再恢复(不管发没发回调),循环音效不会在后台一直响。
                     // 挂起期间系统要结束应用(SDL_APP_TERMINATING / SDL_QUIT)→ 走 exit,先发失活 + 终止落盘。
                     // 流程、四个回调的反汇编依据与取舍见 ui_application::suspend_app。
                     log!("Handling app-will-resign-active event: suspending until foreground.");

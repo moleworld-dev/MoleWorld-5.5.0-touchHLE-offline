@@ -172,6 +172,7 @@ cat > "$APP/Info.plist" <<PLIST
 	<key>UIStatusBarHidden</key>           <true/>
 	<key>UIFileSharingEnabled</key>        <true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key> <true/>
+	<key>NSPhotoLibraryAddUsageDescription</key> <string>把你在游戏里拍的照片存进相册</string>
 	<key>LSApplicationCategoryType</key>   <string>public.app-category.games</string>
 	<key>ITSAppUsesNonExemptEncryption</key> <false/>
 	<key>UIRequiredDeviceCapabilities</key> <array><string>arm64</string></array>

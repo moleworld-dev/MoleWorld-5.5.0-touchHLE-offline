@@ -22,7 +22,7 @@ use super::CFTypeRef;
 use crate::abi::{CallFromHost, GuestFunction};
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::frameworks::foundation::ns_string::to_rust_string;
-use crate::mem::{ConstVoidPtr, GuestUSize, MutPtr, MutVoidPtr, Ptr};
+use crate::mem::{ConstVoidPtr, GuestUSize, MutPtr, MutVoidPtr, Ptr, SafeRead};
 use crate::objc::{id, nil, objc_classes, ClassExports, HostObject};
 use crate::Environment;
 use std::collections::HashMap;
@@ -462,6 +462,35 @@ fn CFWriteStreamCopyError(_env: &mut Environment, _stream: id) -> CFTypeRef {
     Ptr::null()
 }
 
+/// `CFStreamError`:`{ CFIndex domain; SInt32 error; }`,8 字节 → 按 sret 返回(r0 = 返回缓冲区,r1 = 流)。
+#[derive(Copy, Clone, Debug)]
+#[repr(C, packed)]
+pub struct CFStreamError {
+    pub domain: i32,
+    pub error: i32,
+}
+unsafe impl SafeRead for CFStreamError {}
+crate::abi::impl_GuestRet_for_large_struct!(CFStreamError);
+
+/// 服务端断开连接时 AsyncSocket `doCFReadStreamCallback` 走错误分支调 `CFReadStreamGetError`
+/// (调用点 0x12182e:`mov r0,sp; blx; ldm sp,{r2,r3}`)。以前没有实现,空桩不写 sret 缓冲区,栈上的垃圾
+/// 被当成错误域,`errorFromCFStreamError:` 拿它去比 `kCFStreamErrorDomain*`——这些常量在 touchHLE 里是
+/// 未解析的非懒加载指针(=0)→ 读 0 号页 → Rust panic「Attempted null-page access at 0x0」。
+/// 一律返回 {0,0}:`errorFromCFStreamError:` 在 `domain|error == 0` 时直接返回 nil、不去比那些常量,
+/// AsyncSocket 照常 closeWithError: → 游戏走自己的断线重连。
+fn CFReadStreamGetError(_env: &mut Environment, _stream: id) -> CFStreamError {
+    CFStreamError {
+        domain: 0,
+        error: 0,
+    }
+}
+fn CFWriteStreamGetError(_env: &mut Environment, _stream: id) -> CFStreamError {
+    CFStreamError {
+        domain: 0,
+        error: 0,
+    }
+}
+
 /// Invoke a guest CFStream client callback: `cb(stream, eventType, info)`.
 fn fire(env: &mut Environment, cb_bits: GuestUSize, stream: id, event: u32, info: MutVoidPtr) {
     if cb_bits == 0 || stream == nil {
@@ -666,4 +695,6 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFWriteStreamGetStatus(_)),
     export_c_func!(CFReadStreamCopyError(_)),
     export_c_func!(CFWriteStreamCopyError(_)),
+    export_c_func!(CFReadStreamGetError(_)),
+    export_c_func!(CFWriteStreamGetError(_)),
 ];

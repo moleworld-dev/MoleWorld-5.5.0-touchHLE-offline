@@ -56,10 +56,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     let name = ns_string::to_rust_string(env, category);
     match &*name {
         AVAudioSessionCategoryAmbient => {
-            crate::mole_host::set_audio_category(crate::mole_host::AudioCategory::Ambient);
+            crate::mole_host::set_audio_category(env, crate::mole_host::AudioCategory::Ambient);
         }
         AVAudioSessionCategorySoloAmbient => {
-            crate::mole_host::set_audio_category(crate::mole_host::AudioCategory::SoloAmbient);
+            crate::mole_host::set_audio_category(env, crate::mole_host::AudioCategory::SoloAmbient);
         }
         _ => {
             log!(
