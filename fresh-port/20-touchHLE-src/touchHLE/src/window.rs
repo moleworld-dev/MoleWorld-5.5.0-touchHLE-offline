@@ -1854,6 +1854,7 @@ impl Window {
                 }
                 E::KeyDown {
                     keycode: Some(sdl2::keyboard::Keycode::T),
+                    repeat: false,
                     ..
                 } if !MOLE_TEXT_INPUT_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => {
                     // 菜单打开后 uikit.rs 会吞掉 Move/Up,先抬起虚拟双指,免得游戏里残留按住的触点。
@@ -2350,6 +2351,7 @@ impl Window {
                 // would pop the menu instead of inserting the character.
                 E::KeyDown {
                     keycode: Some(sdl2::keyboard::Keycode::T),
+                    repeat: false, // 按住不放时系统会一直重发,菜单会一开一关闪个不停
                     ..
                 } if !MOLE_TEXT_INPUT_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => {
                     echo!("T pressed, toggling MoleWorld debug menu.");
