@@ -342,6 +342,9 @@ pub trait GuestArg: std::fmt::Debug + Sized {
 
 /// Read a single argument from registers or the stack. Call this for each
 /// argument in order.
+// PERF: 必须内联。调用方里 `reg_offset` 从 0 起按类型固定递增,内联以后全是编译期常数,前四个
+// 寄存器里的参数就只剩一次取数;不内联则每个参数都要付一次函数调用加两次范围判断。
+#[inline(always)]
 fn read_next_arg<T: GuestArg>(
     reg_offset: &mut usize,
     regs: &[u32],
@@ -389,6 +392,8 @@ pub fn extend_stack_for_args(reg_count_sum: usize, regs: &mut [u32]) -> u32 {
 ///
 /// If `reg_offset` is or will be >= 4, the stack pointer **must** be
 /// appropriately decremented in advance! See [extend_stack_for_args].
+// PERF: 同 [read_next_arg]。
+#[inline(always)]
 pub fn write_next_arg<T: GuestArg>(
     reg_offset: &mut usize,
     regs: &mut [u32],
