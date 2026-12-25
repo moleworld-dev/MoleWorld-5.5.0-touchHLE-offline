@@ -305,10 +305,10 @@ void CoreAudioPlayback::open(const char *name)
 {
 #if CAN_ENUMERATE
     AudioDeviceID audioDevice{kAudioDeviceUnknown};
-    if(!name)
-        GetHwProperty(kAudioHardwarePropertyDefaultOutputDevice, sizeof(audioDevice),
-            &audioDevice);
-    else
+    /* [MoleWorld] 没指定设备时留空,下面就会用系统的「默认输出」单元:玩到一半插上耳机、连上蓝牙、
+     * 换输出设备,它自己跟着走。原来先查出这一刻的默认设备再绑死,之后换设备声音不跟。
+     */
+    if(name)
     {
         if(PlaybackList.empty())
             EnumerateDevices(PlaybackList, false);
