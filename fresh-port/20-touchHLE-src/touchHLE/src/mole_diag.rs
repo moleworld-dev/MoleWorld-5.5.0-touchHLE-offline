@@ -242,6 +242,22 @@ pub fn maybe_dump_frame(gles: &mut dyn crate::gles::GLES, viewport: (u32, u32, u
     }
 }
 
+/// 直接上屏的画面上又叠了小浮层:刚才那次 [maybe_dump_frame] 要是存了图,重存一份带浮层的。
+pub fn dump_frame_again(gles: &mut dyn crate::gles::GLES, viewport: (u32, u32, u32, u32)) {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (gles, viewport);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let (x, y, w, h) = viewport;
+        if diag_enabled() && w != 0 && h != 0 && FRAME_COUNTER.load(Ordering::Relaxed) % 30 == 1 {
+            let path = diag_dir().join(FRAME_NAME);
+            crate::debug::dump_framebuffer(&path.to_string_lossy(), x, y, w, h, gles);
+        }
+    }
+}
+
 /// One synthetic touch step. Down and Up are returned on consecutive calls so a
 /// tap spans two runloop iterations, which cocos2d buttons expect.
 /// [2026-09-16] A1-04 加了带 String 的 Dev 变体,去掉 Copy(只有本文件和 frameworks/uikit.rs 按值使用)。

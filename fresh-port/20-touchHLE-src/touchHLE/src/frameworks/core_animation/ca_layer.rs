@@ -37,7 +37,8 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone)]
 pub(super) struct CALayerHostObject {
     /// Possibly nil, usually a UIView. This is a weak reference.
-    delegate: id,
+    /// ca_eagl_layer 要用它反查图层背后的视图,判断小浮层(如输入框)是否正在输入。
+    pub(super) delegate: id,
     /// Sublayers in back-to-front order. These are strong references.
     pub(super) sublayers: Vec<id>,
     /// The superlayer. This is a weak reference.
@@ -71,6 +72,11 @@ pub(super) struct CALayerHostObject {
 impl HostObject for CALayerHostObject {}
 
 impl CALayerHostObject {
+    /// [2026-10-06 第十轮 R10-A2] 只读取上级图层(合成器判断快路径浮层有没有变化时要沿上级链看)。
+    pub(super) fn superlayer(&self) -> id {
+        self.superlayer
+    }
+
     /// Internal helper method: generate a transformation matrix to transform
     /// from the superlayer's co-ordinate space (the space that the layer's
     /// position is specified in) to the layer's internal co-ordinate space

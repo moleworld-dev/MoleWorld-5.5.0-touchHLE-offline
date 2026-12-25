@@ -13,6 +13,8 @@ mod eagl;
 mod gles_guest;
 
 pub use eagl::refresh_direct_frame;
+// 直接上屏时叠加小浮层(见 eagl::upload_fastpath_overlay_region)。
+pub(crate) use eagl::{set_fastpath_overlay_inactive, upload_fastpath_overlay_region};
 
 use touchHLE_gl_bindings::gles11::types::GLenum;
 
