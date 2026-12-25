@@ -173,6 +173,199 @@ pub(super) struct ThreadInitializer {
     waiters: u32,
 }
 
+/// [2026-12-24 第二十轮] 消息派发缓存:(类, 选择子) → 方法实现。
+///
+/// 游戏每帧约 16000 条消息,原来每一条都要查三四次对象表、在客体内存里找选择子字符串的结尾并校验 UTF-8、
+/// 过一遍钩子粗筛的上百次字符串比较,再沿父类链逐级查方法表——采样里占主线程 12% 左右,换来的结论却总是一样的。
+/// 这里把结论记下来。真正会变的只有两样:方法表(加载分类、class_replaceMethod,改动处调 [MessageCache::clear]),
+/// 和看开关的钩子(只有上界为假、也就是无论如何都不会被拦的消息才跳过钩子,见 mole_cheats::intercept_ever_wants)。
+/// 类对象从不释放,地址不会被别的类复用。伪造类、未实现的类和找不到方法的情况不进缓存,照旧走完整流程。
+#[derive(Default)]
+pub(super) struct MessageCache(rustc_hash::FxHashMap<(u32, u32), CachedMessage>);
+
+struct CachedMessage {
+    imp: IMP,
+    /// 钩子永远不会碰这条消息。
+    never_hooked: bool,
+    /// 不必再查 `+initialize`:接收者是实例,或者是已经初始化完的类。
+    initialized: bool,
+    /// `-[AnimPlayer render]`:画面没变时不重画,见 [crate::mole_anim]。
+    anim_render: bool,
+    /// iOS 线独有,见 [FrameHook]。
+    frame_hook: FrameHook,
+}
+impl CachedMessage {
+    fn by_ref(&self) -> Self {
+        CachedMessage {
+            imp: self.imp.by_ref(),
+            ..*self
+        }
+    }
+}
+
+/// [iOS 线独有] 每帧记账与动画重建调度要经过的三个入口。原来每条消息都先拿选择子去一张二十多项的表里二分,
+/// 现在在记派发缓存时按名字认一次,结论跟方法实现存在一起,其余消息不花时间。
+#[derive(Clone, Copy, PartialEq)]
+enum FrameHook {
+    None,
+    /// `-[CCDirector drawScene]`:每帧一次。
+    DrawScene,
+    /// `-[AnimPlayer render]`:重建节流与每帧名额,见 [crate::mole_cheats::anim_render_should_skip]。
+    AnimRender,
+    /// `-[AnimPlayer initAnimPlayer:…]`:这个地址上的重建快照属于已释放的旧对象(分配器同尺寸后进先出复用),
+    /// 不清掉的话新对象第一帧会被当成「状态没变」跳过,见 [crate::mole_cheats::anim_render_forget]。
+    /// 全二进制只有 -[AnimInstance initWithAsprite:…] 里 0x20e598 / 0x20e706 两处调用。
+    AnimInit,
+}
+impl FrameHook {
+    fn of(class: &str, sel: &str, is_super: bool) -> FrameHook {
+        match sel {
+            "drawScene" => FrameHook::DrawScene,
+            "render" if class == "AnimPlayer" && !is_super => FrameHook::AnimRender,
+            "initAnimPlayer:batchNode:parent:posX:posY:" => FrameHook::AnimInit,
+            _ => FrameHook::None,
+        }
+    }
+
+    /// 派发前执行;返回 true 表示这条消息不用再派发(返回值按 0 处理)。
+    /// 动画节流和 [PERF] 汇总只在没有即时编译的构建(iOS / 解释器)上生效,桌面默认行为不受影响。
+    fn run(self, env: &mut Environment, receiver: id) -> bool {
+        let no_jit = cfg!(any(target_os = "ios", feature = "cpu_interpreter"));
+        match self {
+            FrameHook::None => {}
+            FrameHook::DrawScene => {
+                if no_jit {
+                    // 内部 5 秒打一行 [PERF] 汇总。
+                    crate::mole_perf::tick(env.objc.object_count());
+                }
+                // 早于本帧的 updateTick→render 遍历。
+                crate::mole_cheats::anim_render_reset_frame_budget();
+                // 每帧推进看门狗帧计数(证明游戏还在出帧),不依赖黄金岛。
+                crate::mole_cheats::watchdog_frame();
+            }
+            FrameHook::AnimRender => {
+                if no_jit && crate::mole_cheats::anim_render_should_skip(env, receiver) {
+                    env.cpu.regs_mut()[0] = 0;
+                    return true;
+                }
+            }
+            FrameHook::AnimInit => {
+                if no_jit {
+                    crate::mole_cheats::anim_render_forget(receiver);
+                }
+            }
+        }
+        false
+    }
+}
+
+impl MessageCache {
+    /// 类指针按 4 字节对齐,最低位空着,用来区分 super 调用(从父类开始找方法)。
+    fn key(class: Class, selector: SEL, is_super: bool) -> (u32, u32) {
+        (class.to_bits() | is_super as u32, selector.to_bits())
+    }
+    fn get(&self, key: (u32, u32)) -> Option<CachedMessage> {
+        self.0.get(&key).map(CachedMessage::by_ref)
+    }
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// 把一次派发的结论记进 [MessageCache]。
+fn remember_message(
+    env: &mut Environment,
+    receiver: id,
+    orig_class: Class,
+    selector: SEL,
+    is_super: bool,
+    imp: &IMP,
+) -> FrameHook {
+    let class_name = env.objc.get_class_name(orig_class);
+    let sel_str = selector.as_str(&env.mem);
+    let never_hooked = !crate::mole_cheats::intercept_ever_wants(class_name, sel_str)
+        && !has_inline_hook(class_name, sel_str);
+    let receiver_class: Option<&super::ClassHostObject> = env
+        .objc
+        .get_host_object(receiver)
+        .and_then(|o| o.as_any().downcast_ref());
+    let initialized = match receiver_class {
+        None => true,
+        // super 调用的接收者可能是各个子类,不能替它们下结论。
+        Some(class) => {
+            !is_super
+                && !class.is_metaclass
+                && class.is_initialized == InitializationStatus::Initialized
+        }
+    };
+    let anim_render = !is_super && class_name == "AnimPlayer" && sel_str == "render";
+    let frame_hook = FrameHook::of(class_name, sel_str, is_super);
+    env.objc.message_cache.0.insert(
+        MessageCache::key(orig_class, selector, is_super),
+        CachedMessage {
+            imp: imp.by_ref(),
+            never_hooked,
+            initialized,
+            anim_render,
+            frame_hook,
+        },
+    );
+    frame_hook
+}
+
+/// 自检(MOLE_MSGCACHE_CHECK=1):每次用缓存时照完整流程再算一遍,对不上就写日志。
+fn message_cache_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MOLE_MSGCACHE_CHECK").is_ok_and(|v| v == "1"))
+}
+
+#[cold]
+fn check_cached_message(
+    env: &Environment,
+    orig_class: Class,
+    selector: SEL,
+    is_super: bool,
+    cached: &CachedMessage,
+) {
+    let class_name = env.objc.get_class_name(orig_class);
+    let sel_str = selector.as_str(&env.mem);
+    let missed_hook = cached.never_hooked
+        && (crate::mole_cheats::intercept_wants(class_name, sel_str)
+            || has_inline_hook(class_name, sel_str));
+    let mut class = orig_class;
+    if is_super {
+        class = env.objc.get_superclass(class);
+    }
+    let mut same_imp = false;
+    while class != nil {
+        let &super::ClassHostObject {
+            superclass,
+            ref methods,
+            ..
+        } = env.objc.borrow(class);
+        if let Some(imp) = methods.get(&selector) {
+            same_imp = match (imp, &cached.imp) {
+                (IMP::Host(a), IMP::Host(b)) => std::ptr::addr_eq(*a, *b),
+                (IMP::Guest(a), IMP::Guest(b)) => {
+                    a.addr_with_thumb_bit() == b.addr_with_thumb_bit()
+                }
+                _ => false,
+            };
+            break;
+        }
+        class = superclass;
+    }
+    if (missed_hook || !same_imp) && first_compat_warning("message-cache", class_name, sel_str) {
+        log!(
+            "[派发缓存] 自检不符:{} {}(漏拦 {},方法一致 {})",
+            class_name,
+            sel_str,
+            missed_hook,
+            same_imp
+        );
+    }
+}
+
 fn maybe_initialize_class(env: &mut Environment, receiver: id) {
     let class_host_object = match env.objc.get_host_object(receiver) {
         Some(o) => o,
@@ -311,38 +504,6 @@ fn maybe_initialize_class(env: &mut Environment, receiver: id) {
     }
 }
 
-/// [MoleWorld iOS · 性能] 沿超类链找到"选择子实现所在的类"。返回值语义与 `objc_msgSend_inner`
-/// 主循环一致:含该方法的 [ClassHostObject] 类 / 一个 [super::UnimplementedClass](让主循环按原逻辑
-/// 打日志并当 nil)/ 非类宿主对象(让主循环按原逻辑 panic)/ `nil`(整条链都没有)。
-fn resolve_class_for_selector(objc: &ObjC, orig_class: Class, selector: SEL, is_super2: bool) -> Class {
-    let mut class = orig_class;
-    let mut first = true;
-    loop {
-        if class == nil {
-            return nil;
-        }
-        let Some(host_object) = objc.get_host_object(class) else {
-            return class; // 主循环会 unwrap 失败/按原逻辑处理
-        };
-        if let Some(&super::ClassHostObject { superclass, ref methods, .. }) =
-            host_object.as_any().downcast_ref()
-        {
-            if is_super2 && first {
-                first = false;
-                class = superclass;
-                continue;
-            }
-            first = false;
-            if methods.contains_key(&selector) {
-                return class;
-            }
-            class = superclass;
-        } else {
-            return class; // UnimplementedClass 或意外类型:交给主循环
-        }
-    }
-}
-
 // [合并复核 2026-09-24] 这组计数原先插在 objc_msgSend_inner 的文档注释与 #[allow(non_snake_case)]
 // 之后、函数之前,导致文档和 allow 都挂到了 MSG_N 上、函数本身反而没有 allow(会出非蛇形命名告警)。
 // 挪到文档注释之前,内容不变。
@@ -359,6 +520,91 @@ pub fn note_present() {
         MSG_N.load(std::sync::atomic::Ordering::Relaxed),
         std::sync::atomic::Ordering::Relaxed,
     );
+}
+
+/// [objc_msgSend_inner] 里按类名短路的几条特例。和 mole_cheats::intercept_ever_wants 一样只看类名和选择子,
+/// 用来判断一条消息能不能整段跳过钩子;在那边加特例必须同时登记到这里。
+fn has_inline_hook(class: &str, sel: &str) -> bool {
+    matches!(
+        (class, sel),
+        ("AvatarLayer", "showNetWorkError")
+            | ("IMCommonMgr", "checkUpdates:")
+            | ("LogoLayer", "shownewFunctionIntroductionLayer")
+            | ("NewStyleStoreMainLayer", "onBuyVIPGold:")
+            | ("MagicNumberView", "onButtonYesSelected:")
+            | ("GameData", "caribbeanData")
+            | (
+                "CaribbeanMainLayer",
+                "showLayerWithTarget:selector:" | "showNetWorkError"
+            )
+            | ("NetworkManager", "getCaribbeanStateInfo:")
+            // 以下三组是 iOS 线独有的(启动提速 3e9a80a)。
+            | (
+                "iMoleVillageAppDelegate",
+                "umengTrack"
+                    | "umengAnalyze"
+                    | "startTaomeeAndFlurryStatisticsSession"
+                    | "reportAppOpenToAdMob"
+            )
+            | (
+                "CrashLog",
+                "initCrashLogNotShowViewWithDelegate:andGameType:"
+            )
+            | (
+                "AdWallsManager",
+                "initTaomee"
+                    | "taomeeAnalytics"
+                    | "initMiDi"
+                    | "initPunchBox"
+                    | "initTapjoyRequestInAppDelegate"
+            )
+    )
+}
+
+/// 调用找到的方法实现;宿主方法先核对参数类型。
+fn call_imp(
+    env: &mut Environment,
+    imp: &IMP,
+    receiver: id,
+    selector: SEL,
+    message_type_info: Option<(TypeId, &'static str)>,
+    tolerate_type_mismatch: bool,
+) {
+    match imp {
+        IMP::Host(host_imp) => {
+            // TODO: do type checks when calling GuestIMPs too.
+            // That requires using Objective-C type strings,
+            // rather than Rust types, and should probably
+            // warn rather than panicking,
+            // because apps might rely on type punning.
+            if let Some((sent_type_id, sent_type_desc)) = message_type_info {
+                let (expected_type_id, expected_type_desc) = host_imp.type_info();
+                if sent_type_id != expected_type_id {
+                    let msg = format!(
+                        "\
+Type mismatch when sending message {} to {:?}!
+- Message has type: {:?} / {}
+- Method expects type: {:?} / {}",
+                        selector.as_str(&env.mem),
+                        receiver,
+                        sent_type_id,
+                        sent_type_desc,
+                        expected_type_id,
+                        expected_type_desc
+                    );
+                    if tolerate_type_mismatch {
+                        log!("Warning: {}", msg);
+                    } else {
+                        panic!("{}", msg);
+                    }
+                }
+            }
+            host_imp.call_from_guest(env)
+        }
+        // We can't create a new stack frame, because that would
+        // interfere with pass-through of stack arguments.
+        IMP::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
+    }
 }
 
 /// The core implementation of `objc_msgSend`, the main function of Objective-C.
@@ -432,14 +678,13 @@ fn objc_msgSend_inner(
         env.cpu.regs_mut()[0..2].fill(0);
         return;
     }
-    // [MoleWorld] Same idea, but for a non-nil receiver whose isa has NO registered
-    // host object (an unresolvable / garbage "class"). The offline port fakes some
-    // class methods to return a non-nil sentinel that the game then messages as if it
-    // were a real object — seen crashing the 好友 (friend) screen. get_class_name
-    // (called just below for the cheat intercept, and by the dispatcher's
-    // "does not respond to selector" path) would `expect()`-panic
-    // ("Could not get class name!") on such a class. Treat it as a message to nil.
-    if env.objc.try_get_class_name(orig_class).is_none() {
+    // [同步 iOS 91eb00f · 2026-09-24] 同理,接收者非 nil、但 isa 指向一个没有注册 host object 的「类」
+    // (取不到类名的垃圾指针):离线移植里有些类方法被伪造成返回非 nil 哨兵,游戏又拿它当真对象发消息
+    // (iOS 上在好友界面实测崩过)。下面的 get_class_name(作弊钩子粗筛、「does not respond」路径都会调)
+    // 对这种类会 expect() panic「Could not get class name!」。当作发给 nil 处理:返回 0。
+    let cache_key = MessageCache::key(orig_class, selector, super2.is_some());
+    let mut cached = env.objc.message_cache.get(cache_key);
+    if cached.is_none() && env.objc.try_get_class_name(orig_class).is_none() {
         log_dbg!(
             "[(receiver {:?} with unresolvable class {:?}) {}] -> treating as nil (no-op)",
             receiver,
@@ -502,11 +747,6 @@ fn objc_msgSend_inner(
     // anti-cheat off). Gated by a cheap any_enabled() check so the hot path pays
     // nothing when all cheats are off. intercept() may fully handle the call
     // (return) or tweak an argument register and let the real method run.
-    // [合并注 2026-09-24] iOS 分支(158df05/91eb00f)这里原用 mole_cheats::is_intercept_sel(已注册 SEL 指针集合)
-    // 做 intercept 预检;main 用 intercept_wants(借用 &str、零分配的类名/选择子粗筛,CLASSES/SELS 不变量由 main 维护,
-    // 且含 F10-2 的「受模式门控的 sel」)。合并后统一走 main 的 intercept_wants:main 09-11~16 新增的大量 intercept 臂只登记
-    // 在 intercept_wants 里,继续用 iOS 的 SEL 清单会让这些钩子在 iOS 上静默失效。iOS 侧独有的 intercept 臂须同步进
-    // intercept_wants 的白名单(见 mole_cheats.rs)。顺序保持:intercept_fast(UI43 v2 SEL 快路径)→ 跟踪 → 粗筛 → intercept。
     // [扫描修 2026-09-15] F7-12:选择子跟踪(开发工具)。类名/选择子字符串在这里统一取一次,供跟踪与
     // 作弊钩子粗筛共用。跟踪判断放在 any_enabled 总闸之前、intercept_wants 之外:既不依赖作弊总闸,
     // 也不会把被跟踪的类误送进 intercept、破坏它的白名单不变量。trace_on() 只读原子变量,关闭时这里
@@ -527,10 +767,15 @@ fn objc_msgSend_inner(
     if cheats_on && crate::mole_cheats::intercept_fast(env, selector, message_type_info.is_some()) {
         return;
     }
-    if trace_on || cheats_on {
+    // 缓存里记着「永远不会被拦」的消息,下面的跟踪、钩子和特例整段跳过。
+    let hookable = trace_on || !cached.as_ref().is_some_and(|c| c.never_hooked);
+    if hookable && (trace_on || cheats_on) {
         // [MoleWorld P0-B] 先用借来的 &str(零分配)过粗筛:游戏每帧约 16000 条消息,99% 不命中任何
         // hook,直接 bail——不付出下面两次 to_string 堆分配,也不进 intercept 的长比较链(每条消息省
         // 2 次 malloc/free,显著降分配器压力/抖动)。只有命中白名单的少数消息才 to_string + 进 intercept。
+        if trace_on {
+            crate::mole_dev::hist_count(orig_class, selector);
+        }
         let class_name = env.objc.get_class_name(orig_class);
         let sel_str = selector.as_str(&env.mem);
         if trace_on && crate::mole_dev::trace_filter_matches(class_name, sel_str) {
@@ -582,77 +827,23 @@ fn objc_msgSend_inner(
             }
         }
     }
-    // [MoleWorld] Offline-play functional hooks. Gated on a cheap SELECTOR
-    // pre-check FIRST: selectors are interned (one canonical pointer per name),
-    // so `is_mole_hook_sel` matches the incoming selector against the precomputed
-    // hook-selector set by pointer identity (a few integer compares). The hot
-    // path is dominated by non-hook selectors (release/zOrder/compare:/draw/
-    // visit/transform/...); for those `.filter(|_| is_mole_hook)` makes the
-    // `if let` fall through, skipping the ClassHostObject downcast and the whole
-    // chain of class-name / selector-string compares below. Behaviour is
-    // identical to the old class-name-first form: every hook below is
-    // `name == X && selector == Y`, so a message whose selector isn't in the set
-    // could never have matched any hook. (The earlier broad
-    // [SCENE]/[FLOW]/[COCOS]/[TOUCHDISP] tracing probes that ran selector.as_str
-    // + dozens of string compares on EVERY message were already removed.)
-    let is_mole_hook = env.objc.is_mole_hook_sel(&mut env.mem, selector);
-    // [MoleWorld iOS perf · 点好友卡死根治] 跳过冗余的每帧头像 ASprite 重建。
-    // -[AnimManager updateTick:] 每帧无条件对每个 AnimInstance 发 "render" → -[AnimPlayer render]
-    // → -[ASprite PaintAFrame…] removeAllChildrenWithCleanup + 为该帧每个 module 新建 CCSprite。
-    // 动画帧每秒才变几次,却每显示帧都重建一份一模一样的 sprite = 纯浪费;JIT 桌面无感,无 JIT 的
-    // iOS 解释器上单帧 drawScene 跑不完 = present 冻结 = 卡死。这里:动画状态没变就跳过(不派发真
-    // IMP),帧一变就照常重建 → 视觉零差异、解释器从"冻结"变"流畅"。详见 mole_cheats::anim_render_should_skip。
-    // 用 selector 指针 + orig_class 指针双重快判定(都在 is_mole_hook 命中后才做,非 hook 选择子零成本),
-    // 放在 downcast 块之前,避免与下方 `name` 对 env.objc 的借用纠缠。
-    if is_mole_hook {
-        let render_sel = env
-            .objc
-            .register_host_selector("render".to_string(), &mut env.mem);
-        if selector == render_sel {
-            // [合并注 2026-09-24] 头像重建跳过只在无 JIT 构建(iOS / 解释器后端)生效:它带「≈15fps 节流 + 每帧
-            // 重建预算」,真卡时头像动画会降帧/延后刷新;JIT 桌面本就无感,不能让桌面默认行为被它改变。
-            // 桌面上 "render" 只是命中 is_mole_hook 选择子门、这里什么都不做,下面的钩子块也没有 render 臂 → 照常派发。
-            #[cfg(any(target_os = "ios", feature = "cpu_interpreter"))]
-            {
-                let ap_cls = env.objc.get_known_class("AnimPlayer", &mut env.mem);
-                if orig_class == ap_cls && crate::mole_cheats::anim_render_should_skip(env, receiver) {
-                    env.cpu.regs_mut()[0] = 0;
-                    return;
-                }
-            }
-        } else {
-            // [2026-10-15 隐形 P0] 新 AnimPlayer 初始化:这个地址上的重建快照属于已释放的旧对象(分配器同尺寸后进先出复用),
-            // 清掉再照常派发,免得新对象第一帧被当成「状态没变」跳过。见 mole_cheats::anim_render_forget。
-            #[cfg(any(target_os = "ios", feature = "cpu_interpreter"))]
-            {
-                let init_sel = env.objc.register_host_selector(
-                    "initAnimPlayer:batchNode:parent:posX:posY:".to_string(),
-                    &mut env.mem,
-                );
-                if selector == init_sel {
-                    crate::mole_cheats::anim_render_forget(receiver);
-                }
-            }
-            // 每帧 drawScene 入口复位头像重建预算(早于本帧 updateTick→render 遍历)。不拦截,照常派发。
-            let draw_scene_sel = env
-                .objc
-                .register_host_selector("drawScene".to_string(), &mut env.mem);
-            if selector == draw_scene_sel {
-                // [性能观测] 每帧一次;内部 5 秒节流打一行 [PERF] 汇总。
-                // [合并复核 2026-09-24] 同样只在 iOS / 解释器构建上打:mole_perf 是 iOS 分支 158df05 的真机观测底座,
-                // 桌面上每 5 秒往 stderr 和 touchHLE_log.txt 多写一行 [PERF] 是新增的日志噪音(main 09-16 刚清理过日志)。
-                // 计数器本身(MSGSEND/DRAWS 等原子加)不影响行为,不门控。
-                #[cfg(any(target_os = "ios", feature = "cpu_interpreter"))]
-                {
-                    crate::mole_perf::tick(env.objc.object_count());
-                }
-                crate::mole_cheats::anim_render_reset_frame_budget();
-                // [诊断] 每帧 drawScene 推进看门狗帧计数(证明 guest 还在出帧)。无条件,不依赖 island。
-                crate::mole_cheats::watchdog_frame();
-            }
-        }
-    }
-    if let Some(ho) = env.objc.get_host_object(orig_class).filter(|_| is_mole_hook) {
+    // [MoleWorld] Two functional short-circuits for offline play. Gated on the
+    // class name FIRST (a cheap &str compare against the already-available class
+    // name) so the hot objc_msgSend path only pays a selector-string conversion
+    // for messages to these two specific classes — not for every message. (The
+    // earlier broad [SCENE]/[FLOW]/[COCOS]/[TOUCHDISP] tracing probes that ran a
+    // selector.as_str + dozens of string compares on EVERY message were removed;
+    // they were a major per-frame slowdown.)
+    // [2026-12-24 第二十轮] 新增特例时,类名和选择子要同时登记到 [has_inline_hook],否则这里进不来。
+    let inline_hook = hookable
+        && has_inline_hook(
+            env.objc.get_class_name(orig_class),
+            selector.as_str(&env.mem),
+        );
+    if let Some(ho) = inline_hook
+        .then(|| env.objc.get_host_object(orig_class))
+        .flatten()
+    {
         if let Some(&super::ClassHostObject { ref name, .. }) =
             ho.as_any().downcast_ref::<super::ClassHostObject>()
         {
@@ -772,8 +963,8 @@ fn objc_msgSend_inner(
             //   reportAppOpenToAdMob  -> background sync request to a.admob.com
             //                            (offline timeout). Cut to skip the stall.
             // All four return void; call sites don't read the result (verified).
-            // NOTE: these 4 selectors are registered in is_mole_hook_sel's
-            // HOOK_SEL_NAMES (selectors.rs), else is_mole_hook gates this block out.
+            // NOTE: these selectors must also be registered in [has_inline_hook],
+            // else this block is never reached.
             if name == "iMoleVillageAppDelegate"
                 && matches!(
                     selector.as_str(&env.mem),
@@ -1072,32 +1263,41 @@ fn objc_msgSend_inner(
     // [同步上游 v0.3.0 · 2026-10-02] 上游 c6f73adf:发 +load 时(msg_send_no_initialize)不得先触发 +initialize。
     // 我方钩子仍放在这之前、照常执行(+load 不在任何钩子白名单里,行为无变化);上游这里原有的
     // assert!(orig_class != nil) 由上面「isa 为 nil 当作发给 nil」的早返回取代,保持离线健壮性。
-    if !skip_initialize {
+    if hookable {
+        // 钩子里可能跑过客体代码,重新取一次。
+        cached = env.objc.message_cache.get(cache_key);
+    }
+    if !skip_initialize && !cached.as_ref().is_some_and(|c| c.initialized) {
         maybe_initialize_class(env, receiver);
+    }
+    if let Some(cached) = cached {
+        if message_cache_check() {
+            check_cached_message(env, orig_class, selector, super2.is_some(), &cached);
+        }
+        if cached.frame_hook != FrameHook::None && cached.frame_hook.run(env, receiver) {
+            return;
+        }
+        let call = |env: &mut Environment| {
+            call_imp(
+                env,
+                &cached.imp,
+                receiver,
+                selector,
+                message_type_info,
+                tolerate_type_mismatch,
+            )
+        };
+        if cached.anim_render {
+            crate::mole_anim::render(env, receiver, call);
+        } else {
+            call(env);
+        }
+        return;
     }
 
     // Traverse the chain of superclasses to find the method implementation.
 
-    // [MoleWorld iOS · 性能] 方法解析缓存(见 ObjC::method_cache):村里每秒 94 万条消息,原来每条
-    // 都沿超类链逐级 get_host_object + methods.get(两次 SipHash/级,cocos2d 层级 3~6 级)。
-    // 现在:缓存命中 → 直接从"实现所在的类"开始,下面的循环第一轮就命中;未命中 → 走一遍链并回填。
-    let cache_key = (orig_class.to_bits(), selector.to_bits(), super2.is_some());
-    let resolved: Class = {
-        let epoch = super::methods::METHOD_TABLE_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
-        if env.objc.method_cache_epoch != epoch {
-            env.objc.method_cache.clear();
-            env.objc.method_cache_epoch = epoch;
-        }
-        match env.objc.method_cache.get(&cache_key) {
-            Some(&c) => c,
-            None => {
-                let r = resolve_class_for_selector(&env.objc, orig_class, selector, super2.is_some());
-                env.objc.method_cache.insert(cache_key, r);
-                r
-            }
-        }
-    };
-    let mut class = resolved;
+    let mut class = orig_class;
     loop {
         if class == nil {
             assert!(class != orig_class);
@@ -1172,41 +1372,20 @@ fn objc_msgSend_inner(
 
             if let Some(imp) = methods.get(&selector) {
                 log_dbg!("Found method on: {}", name);
-                match imp {
-                    IMP::Host(host_imp) => {
-                        // TODO: do type checks when calling GuestIMPs too.
-                        // That requires using Objective-C type strings,
-                        // rather than Rust types, and should probably
-                        // warn rather than panicking,
-                        // because apps might rely on type punning.
-                        if let Some((sent_type_id, sent_type_desc)) = message_type_info {
-                            let (expected_type_id, expected_type_desc) = host_imp.type_info();
-                            if sent_type_id != expected_type_id {
-                                let msg = format!(
-                                    "\
-Type mismatch when sending message {} to {:?}!
-- Message has type: {:?} / {}
-- Method expects type: {:?} / {}",
-                                    selector.as_str(&env.mem),
-                                    receiver,
-                                    sent_type_id,
-                                    sent_type_desc,
-                                    expected_type_id,
-                                    expected_type_desc
-                                );
-                                if tolerate_type_mismatch {
-                                    log!("Warning: {}", msg);
-                                } else {
-                                    panic!("{}", msg);
-                                }
-                            }
-                        }
-                        host_imp.call_from_guest(env)
-                    }
-                    // We can't create a new stack frame, because that would
-                    // interfere with pass-through of stack arguments.
-                    IMP::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
+                let imp = imp.by_ref();
+                let frame_hook =
+                    remember_message(env, receiver, orig_class, selector, super2.is_some(), &imp);
+                if frame_hook.run(env, receiver) {
+                    return;
                 }
+                call_imp(
+                    env,
+                    &imp,
+                    receiver,
+                    selector,
+                    message_type_info,
+                    tolerate_type_mismatch,
+                );
                 return;
             } else {
                 class = superclass;

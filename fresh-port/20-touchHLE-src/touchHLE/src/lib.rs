@@ -46,6 +46,7 @@ mod mach_o;
 mod matrix;
 mod mem;
 mod mole_activity;
+mod mole_anim;
 mod mole_cheats;
 mod mole_dev;
 mod mole_diag;

@@ -77,12 +77,6 @@ pub struct ObjC {
     ///
     /// If an object isn't in this map, we will consider it not to exist.
     objects: FxHashMap<id, HostObjectEntry>,
-    /// [MoleWorld iOS · 性能] 方法解析缓存:(起始类, 选择子, 是否 objc_msgSendSuper2) → 实现所在的类
-    /// (nil = 整条链都没有)。派发时先查它,命中即省掉沿超类链逐级查表。`method_cache_epoch` 与
-    /// [crate::objc::methods::METHOD_TABLE_EPOCH] 不一致时整表作废(方法表有变动,只发生在加载期)。
-    /// (合并注:与 main 统一用 rustc_hash 的 FxHashMap,算法与 iOS 自带 crate::fxhash 同款。)
-    pub(super) method_cache: FxHashMap<(u32, u32, bool), Class>,
-    pub(super) method_cache_epoch: u32,
 
     /// Known classes.
     ///
@@ -100,12 +94,9 @@ pub struct ObjC {
     /// channel is needed.
     message_type_info: Option<(std::any::TypeId, &'static str)>,
 
-    /// [MoleWorld offline port] Precomputed interned SELs for the offline-hook
-    /// block in `objc::messages::objc_msgSend_inner`. Filled once, lazily, on
-    /// the first dispatch (see `ObjC::is_mole_hook_sel`). Lets the hot path
-    /// reject the overwhelmingly-common non-hook selector with a few integer
-    /// (pointer) comparisons instead of a chain of guest-cstr reads + strcmps.
-    mole_hook_sels: Option<Vec<SEL>>,
+    /// 消息派发缓存,见 [messages::MessageCache]。
+    message_cache: messages::MessageCache,
+
     /// Objects whose `dealloc` is currently running, and whether their memory
     /// should be freed once it returns. See [ObjC::begin_dealloc].
     deallocating: Vec<(id, bool)>,
@@ -122,13 +113,11 @@ impl ObjC {
         ObjC {
             selectors: FxHashMap::default(),
             objects: FxHashMap::default(),
-            method_cache: FxHashMap::default(),
-            method_cache_epoch: 0,
             classes: FxHashMap::default(),
             sync_mutexes: FxHashMap::default(),
             initializer_threads: FxHashMap::default(),
             message_type_info: None,
-            mole_hook_sels: None,
+            message_cache: Default::default(),
             deallocating: Vec::new(),
         }
     }

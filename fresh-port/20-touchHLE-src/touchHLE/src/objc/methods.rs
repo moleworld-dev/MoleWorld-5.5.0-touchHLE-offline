@@ -24,9 +24,6 @@ use std::any::TypeId;
 /// "guest methods" (functions in the guest app). Either way, the function needs
 /// to conform to the same ABI: [id] and [SEL] must be its first two parameters.
 #[allow(clippy::upper_case_acronyms)]
-/// 方法表版本号:任何 `methods` 插入都递增,派发端据此作废缓存。
-pub static METHOD_TABLE_EPOCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-
 pub enum IMP {
     Host(&'static dyn HostIMP),
     Guest(GuestIMP),
@@ -50,6 +47,14 @@ impl std::fmt::Debug for IMP {
 impl IMP {
     pub fn guest_null() -> IMP {
         IMP::Guest(GuestIMP::from_addr_with_thumb_bit(0))
+    }
+
+    /// 只给消息派发缓存用。`Clone` 对宿主方法有意不实现(防止把宿主实现当函数指针交给游戏),引擎内部传引用没有这个问题。
+    pub(super) fn by_ref(&self) -> IMP {
+        match self {
+            IMP::Guest(guest_imp) => IMP::Guest(*guest_imp),
+            IMP::Host(host_imp) => IMP::Host(*host_imp),
+        }
     }
 }
 
@@ -165,8 +170,6 @@ impl ClassHostObject {
         mem: &Mem,
         objc: &mut ObjC,
     ) {
-        // 方法表变动 → 派发端的方法缓存整表作废(见 ObjC::method_cache)。
-        METHOD_TABLE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let method_list_t { entsize, count } = mem.read(method_list_ptr);
         assert!(entsize >= guest_size_of::<method_t>());
 

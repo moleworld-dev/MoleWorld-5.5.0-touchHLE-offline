@@ -169,9 +169,14 @@ static STORY_REPLAY: AtomicBool = AtomicBool::new(false);
 /// curSection 就是 -[Story nextSection:] 在 0x113dc4 写入的参数,所以回放那一次推进的参数必然等于本值+1。
 static STORY_REPLAY_SECTION: AtomicI32 = AtomicI32::new(0);
 
-/// 见 mole_activity::wants。热路径:先读原子变量,平时恒为 false,不做字符串比较。
+/// 剧情回放保护是否开着(粗筛先看它,平时恒为 false,不做字符串比较)。
+pub fn story_replay_on() -> bool {
+    STORY_REPLAY.load(O)
+}
+
+/// 见 mole_activity::wants。只看类名和选择子,是否在回放由 [story_replay_on] 另判。
 pub fn wants(class_name: &str, sel_name: &str) -> bool {
-    STORY_REPLAY.load(O) && sel_name == "setNextStorySectionId:" && class_name == "UserInfoData"
+    sel_name == "setNextStorySectionId:" && class_name == "UserInfoData"
 }
 
 /// 见 mole_activity::intercept。
@@ -180,7 +185,7 @@ pub fn wants(class_name: &str, sel_name: &str) -> bool {
 /// 所以在回放期间只把「nextStep 那一个调用点」发来的这次 setter 吞掉(按 LR 精确匹配,其它调用者
 /// ——读档/存档/限时剧情等——一律放行),吞掉后立即清标志。这里不发任何宿主 msg_send,无需恢复寄存器。
 pub fn intercept(env: &mut Environment, class_name: &str, sel_name: &str) -> Option<bool> {
-    if !wants(class_name, sel_name) {
+    if !story_replay_on() || !wants(class_name, sel_name) {
         return None;
     }
     let lr = env.cpu.regs()[14] & !1u32;
@@ -2633,6 +2638,58 @@ pub fn toggle_trace() -> DevResult {
     }
 }
 
+/// [2026-12-24 第二十轮] 消息直方图(`dev hist` 开,再发一次关并打印):数这段时间里每个 (类, 选择子) 各发了几次,
+/// 用来找每帧的大头。借用跟踪那条开关,关着时派发路径不多付任何代价。
+static HIST_ON: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static HIST: std::cell::RefCell<rustc_hash::FxHashMap<(u32, u32), u32>> = Default::default();
+    static HIST_SINCE: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// 每条消息调一次,只在 trace_on() 为真时调。
+pub fn hist_count(class: id, selector: SEL) {
+    if HIST_ON.load(O) {
+        HIST.with(|h| *h.borrow_mut().entry((class.to_bits(), selector.to_bits())).or_insert(0) += 1);
+    }
+}
+
+fn toggle_hist(env: &mut Environment, rows_shown: usize) -> DevResult {
+    if !HIST_ON.load(O) {
+        HIST.with(|h| h.borrow_mut().clear());
+        HIST_SINCE.with(|s| s.set(Some(std::time::Instant::now())));
+        HIST_ON.store(true, O);
+        TRACE_ON.store(true, O);
+        return Ok("消息直方图:开始计数,再发一次停止并打印".to_string());
+    }
+    HIST_ON.store(false, O);
+    TRACE_ON.store(false, O);
+    let mut rows: Vec<((u32, u32), u32)> = HIST.with(|h| h.borrow_mut().drain().collect());
+    rows.sort_by_key(|&(key, n)| (std::cmp::Reverse(n), key));
+    let name = |env: &Environment, (class, sel): (u32, u32)| {
+        let class = env.objc.try_get_class_name(Ptr::from_bits(class)).unwrap_or("?");
+        let sel = env.mem.cstr_at_utf8(ConstPtr::<u8>::from_bits(sel)).unwrap_or("?");
+        format!("{} {}", class, sel)
+    };
+    let frames = rows
+        .iter()
+        .find(|&&(key, _)| name(env, key).ends_with(" drawScene"))
+        .map_or(1, |&(_, n)| n.max(1));
+    let total: u64 = rows.iter().map(|&(_, n)| u64::from(n)).sum();
+    let mut out = format!(
+        "[消息直方图] {:.1} 秒 {} 帧,每帧 {:.0} 条,共 {} 种",
+        HIST_SINCE.with(|s| s.get()).map_or(0.0, |s| s.elapsed().as_secs_f32()),
+        frames,
+        total as f64 / f64::from(frames),
+        rows.len()
+    );
+    for &(key, n) in rows.iter().take(rows_shown) {
+        out += &format!("\n{:9.1}  {}", f64::from(n) / f64::from(frames), name(env, key));
+    }
+    log!("{}", out);
+    Ok("消息直方图:已写进日志".to_string())
+}
+
 // ───────────────────────── 无头文本命令 ─────────────────────────
 
 /// [2026-09-25 第五轮遗留 WK99] `workers` 命令的用法提示。
@@ -2684,6 +2741,8 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
                 set_time_scale(env, scale)
             }
             ["trace"] => toggle_trace(),
+            ["hist"] => toggle_hist(env, 80),
+            ["hist", rows] => toggle_hist(env, parse_command_number(rows, "行数")?),
             ["tree"] => dump_scene_tree(env),
             ["unlock"] => unlock_interaction(env),
             ["store"] => open_building_store(env),

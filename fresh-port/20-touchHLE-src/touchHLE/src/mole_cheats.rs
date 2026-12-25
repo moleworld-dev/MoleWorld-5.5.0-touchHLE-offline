@@ -8627,10 +8627,25 @@ pub fn anim_render_should_skip(env: &mut Environment, receiver: id) -> bool {
 ///     "某模式开才生效"的裸 sel 钩子,也要照此同步门控,别漏进无条件 SELS(白付两次堆分配 + 长比较链);
 ///   · 集成的 mole_dev / mole_items / mole_activity 各自的 wants 在末尾 OR 进来,由各模块自己维护。
 ///   class-pinned 的 sel 不必进 SELS——它的 class 已在 CLASSES 里兜住。
+///   · [2026-12-24 第二十轮] 看开关、看状态的条件一律写成 `gate(|| …)`(见 wants_impl),派发缓存靠它判断「永远不会拦」。
 /// 当前列表 = 对 intercept 全函数体(1614+)穷举 grep `class ==` / `("X",` / 裸 `sel ==` / `(_,`
 /// + 对抗式复查(missed_classes=[])得出(2026-06 性能优化)。
 #[inline]
 pub fn intercept_wants(class: &str, sel: &str) -> bool {
+    wants_impl::<false>(class, sel)
+}
+
+/// [2026-12-24 第二十轮] 粗筛的上界:把所有开关都当成开着,问这条消息【有没有可能】进 [intercept]。为假 = 不管开关怎么变
+/// 都不会被拦,消息派发缓存(objc::messages 的 MessageCache)据此让它整段跳过钩子。结果只由类名和选择子决定。
+pub fn intercept_ever_wants(class: &str, sel: &str) -> bool {
+    wants_impl::<true>(class, sel)
+}
+
+/// ⚠️ 凡是看开关、看状态的条件都必须写成 `gate(|| 开关)`:EVER 为真时恒真。漏写的话,消息第一次派发时开关关着,
+/// 缓存就会认定它永远不用拦,之后再打开开关也不生效(MOLE_MSGCACHE_CHECK=1 会在日志里报出来)。
+#[inline]
+fn wants_impl<const EVER: bool>(class: &str, sel: &str) -> bool {
+    let gate = |on: fn() -> bool| EVER || on();
     matches!(
         class,
         "AsyncSocket"
@@ -8742,7 +8757,7 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
             //   loadObjectsDataByType: 据它选数据源→返回空→建设庄园/食材店空格。在岛上强制 10。
             | "curSceneId"
             // [扫描修 2026-09-15] F9-4/F9-8/F11-3/F12-10 新增钩子都绑定具体类,已由上面 CLASSES 兜住,SELS 无需新增
-    ) || (ui43_mode()
+    ) || (gate(ui43_mode)
         // [扫描修 2026-09-15] F10-2 受模式门控的 sel:intercept 里这几个臂本来就要求 ui43_mode()。以前无条件放行,
         //   默认启动器(未设 MOLE_UI43)下每帧几十次 winSize/addChild/onEnter 白白 to_string ×2 + 走完整条比较链。
         //   ui43_mode() 是 OnceLock,初始化后只是一次原子读,几乎零成本。
@@ -8755,28 +8770,28 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
                 | "addChild:z:tag:"
                 | "addSubview:" // [宽屏适配·居中偏移 v2] 挂到 EAGLView 上的 UIKit 子视图随根层右移
         ))
-        // [2026-12-24 第二十轮] 宽屏:进村时把镜头夹进可活动范围(见 village_view_clamp)。
-        || (class == "VillageLayer" && sel == "initIconParent")
+        // [2026-12-24 第二十轮] 宽屏:进村、进岛时把镜头夹进可活动范围(见 village_view_clamp)。
+        || (sel == "initIconParent" && matches!(class, "VillageLayer" | "HolidayVillageLayer"))
         // [2026-12-24 第二十轮] 客服页四个按钮弹完「网络错误」照样停画面,整局定住(见 intercept 同名臂)。
         || (class == "CustomerServiceLayer" && sel == "pauseGame")
         // [2026-12-24 第二十轮] 宽屏:拍照相框列表的可见宽(见 photo_list_fit)。
         || (class == "CCTableView"
             && matches!(sel, "tableViewWithDataSource:size:" | "reloadData")
-            && ui43_mode())
+            && gate(ui43_mode))
         // [同步 iOS 2026-09-16] 启动第一屏竖屏 winSize 修正:不论是否开 UI43,只在缓存可能还是竖屏时放行(闩住后一次原子读)。
-        || (sel == "winSize" && WINSIZE_STALE.load(O))
+        || (sel == "winSize" && gate(|| WINSIZE_STALE.load(O)))
         // [2026-09-16] 宽屏宽版底图锚点对齐(不依赖 UI43;is_widescreen() 只读两个 OnceLock)。
-        || (sel == "addChild:z:tag:" && crate::window::is_widescreen())
+        || (sel == "addChild:z:tag:" && gate(crate::window::is_widescreen))
         // [2026-09-16] G-07 / A2-03+G-04 作弊开关新增臂的粗筛,按 F10-2「受开关门控的 sel」写法:只在对应开关开着时放行这几个选择子。
         //   没把 NewSceneQuest/DailyQuest/VipQuest/NewSceneShop/Bridge/Ladder/SpacialObject/YellowDuck、CutFruit/BugGame/Plow/WashRoomGame
         //   加进上面的 CLASSES:那样开关关着时,这些类的每条消息(地图对象每帧的 innerupdate:/visit、小游戏每帧的更新)也要 to_string 两次、
         //   走完整条比较链,还会被 mole_dev/mole_items/mole_activity 的子拦截看到,改变现有路由。门控写法下关着时只多几次原子读。
         //   臂本身仍按类名精确匹配(小游戏按调用点 LR 匹配),别的类的同名方法进来只会被放行。
         //   CLASSES 里的 FishingGame/MinerGame 原本只给已删掉的 getRewardCoin:/getRewardXp: 臂用,现在没有臂再用;保留是为了不改变消息路由。
-        || (FREE_QUEST.load(O) && sel == "shellsNeeded")
-        || (INSTANT_BUILD.load(O) && sel == "getBuildTime:")
-        || (NO_COOLDOWN.load(O) && sel == "getLastCooldownTime")
-        || (MINIGAME_REWARD.load(O) && matches!(sel, "gainCoin" | "gainXP"))
+        || (gate(|| FREE_QUEST.load(O)) && sel == "shellsNeeded")
+        || (gate(|| INSTANT_BUILD.load(O)) && sel == "getBuildTime:")
+        || (gate(|| NO_COOLDOWN.load(O)) && sel == "getLastCooldownTime")
+        || (gate(|| MINIGAME_REWARD.load(O)) && matches!(sel, "gainCoin" | "gainXP"))
         // [同步 iOS 2026-09-24] iOS 专属臂(intercept 里 #[cfg(target_os = "ios")] 那一块)的粗筛,照上面「受门控的 sel」写法:
         //   (FriendsVillageLayer, getFriendsInfo) 离线吞好友请求、裸 sel loadMapFromData: 离线记地图字典指针。桌面恒为假,
         //   消息路由与 main 完全一致;没把 FriendsVillageLayer 加进 CLASSES,免得它的每条消息都进 intercept 和三个子模块。
@@ -8790,28 +8805,28 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         || sel == "moleIslandFlushNow"
         // ── [K7] ──
         // [2026-09-24 第四轮 K7 N-D5-2] SceneMannager 不在 CLASSES:离岛过渡中才放行 loadMainVillageScene(每次回村一次)。
-        || (ISLAND_EXITING.load(O) && sel == "loadMainVillageScene")
+        || (gate(|| ISLAND_EXITING.load(O)) && sel == "loadMainVillageScene")
         // [2026-09-24 第四轮 K7 I1-02] 进岛加载期才放行 setIsChangeSceneButtonSelected:(中止善后臂,SceneMannager 不在 CLASSES)。
-        || (ISLAND_LOADING.load(O) && sel == "setIsChangeSceneButtonSelected:")
+        || (gate(|| ISLAND_LOADING.load(O)) && sel == "setIsChangeSceneButtonSelected:")
         // ── [K8] ──
         // [2026-09-24 第四轮 K8 N-D2-1] 进岛加载窗口吞掉打工归还的臂(ActorManager changeAvailableMolerForTask:)。按「受门控的 sel」
         //   写法:没把 ActorManager 加进 CLASSES(那样它每帧的消息都要 to_string 两次、走完整条比较链);岛外只多一次原子读。
-        || (ON_ISLAND.load(O) && sel == "changeAvailableMolerForTask:")
+        || (gate(|| ON_ISLAND.load(O)) && sel == "changeAvailableMolerForTask:")
         // ── [K11] ──
         // [2026-09-24 第四轮 K11 I2-01] 贝壳树离线应答是不绑类的裸 sel(intercept 里无条件接住,NetworkManager 不实现),
         //   按不变量必须放进粗筛;另外三臂挂在 GameData/NetworkManager 上,两类已在 CLASSES。SuperShellTree 不加进 CLASSES。
         || sel == "moleIslandShellTreeInfo"
         // ── [K13] ──
         // [2026-09-24 第四轮 K13 N-D2-3] 冷却归零覆盖宠物:(Animal, callAnimalSchedule:) 前置清 lastCoolDownTime(Animal 不进 CLASSES)。
-        || (NO_COOLDOWN.load(O) && sel == "callAnimalSchedule:")
+        || (gate(|| NO_COOLDOWN.load(O)) && sel == "callAnimalSchedule:")
         // [2026-09-24 第五轮补挖 M-M3-2] 冷却归零的两条帧内前置臂(GameRoomState / OutputHanlder innerupdate:),开关关着时零成本。
-        || (NO_COOLDOWN.load(O) && sel == "innerupdate:")
+        || (gate(|| NO_COOLDOWN.load(O)) && sel == "innerupdate:")
         // [2026-09-24 第四轮 K13 I4-04] 探险船三段时长:(DiscoveryShip, checkIsFixShipFinished/checkIsDiscoverFinished) 前置改 ivar
         //   (DiscoveryShip 不进 CLASSES;臂里还要求 ON_ISLAND)。
-        || ((NO_COOLDOWN.load(O) || INSTANT_BUILD.load(O))
+        || (gate(|| NO_COOLDOWN.load(O) || INSTANT_BUILD.load(O))
             && matches!(sel, "checkIsFixShipFinished" | "checkIsDiscoverFinished"))
         // [2026-09-24 第四轮 集成补漏] 岛上厕所小游戏前三名写入点置脏(WashRoomGame 不在 CLASSES,按门控 sel 写法)。
-        || (ON_ISLAND.load(O) && sel == "updateTop3Record")
+        || (gate(|| ON_ISLAND.load(O)) && sel == "updateTop3Record")
         // ── [第五轮 C] ──
         // [2026-09-25 第五轮遗留 C] 时间旅行拦岛的延迟提示:宿主自排的裸 sel(接收者 GameManager 已在 CLASSES,
         //   照 moleIslandFlushNow 再放一道,与 intercept 里不绑类的 `sel == "moleIslandTimeTravelNotice"` 臂对应)。
@@ -8823,6 +8838,11 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         || (class == "ArrowSprite" && sel == "setArrowPos:direction:")
         // [2026-12-24 第二十轮] 活动公告板关闭时先保住自己(见 intercept 里的 ActivityBulletinLayer 臂)。
         || (class == "ActivityBulletinLayer" && sel == "closeActionCenter")
+        // [2026-12-24 第二十轮] 宽版整屏底图按全彩载入(见 wide_bg_full_color)。
+        || (class == "CCTexture2D"
+            && ((sel == "initWithImage:resolutionType:" && gate(crate::window::is_widescreen))
+                || (sel == "initWithData:pixelFormat:pixelsWide:pixelsHigh:contentSize:"
+                    && gate(|| WIDE_BG_OLD_FORMAT.load(O) != u32::MAX))))
         // [2026-11-07 第十九轮 R19-E-3] 小游戏期间 iOS 边缘系统手势延迟(见 mini_game_edge_gestures)。
         || (class == "MiniGameManager"
             && matches!(
@@ -8833,7 +8853,7 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
                     | "onGetDivineDataListFinished"
             ))
         // [扫描修 2026-09-15] 集成:新模块各自的粗筛(各模块保证只做字符串比较,足够廉价)。
-        || crate::mole_dev::wants(class, sel)
+        || (gate(crate::mole_dev::story_replay_on) && crate::mole_dev::wants(class, sel))
         || crate::mole_items::wants(class, sel)
         || crate::mole_activity::wants(class, sel)
 }
@@ -8841,8 +8861,9 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
 /// [MoleWorld 宽屏适配·UI 4:3 虚拟化] 喂给白名单 UI 的原生设计尺寸(iPad landscape 4:3)。
 const UI43_W: f32 = 1024.0;
 const UI43_H: f32 = 768.0;
-/// [2026-09-16] 宽屏宽版整屏底图 X_wide.png 的宽度(fs.rs 重定向,20d64e9 生成:原画居中、左右各外扩 384)。
-const WIDE_BG_W: f32 = 1792.0;
+/// [2026-09-16] 宽屏宽版整屏底图 X_wide.png 的宽度(fs.rs 重定向;原画居中、左右各外扩 411)。
+/// 比最宽的逻辑屏(768×2.4=1843)还宽一点,任何屏幕都不露边;换底图时这里要和图宽一致。
+const WIDE_BG_W: f32 = 1846.0;
 /// [同步 iOS 2026-09-16] cocos2d 缓存的 winSize 是否可能仍是启动时的竖屏值(见 intercept 里「启动第一屏」臂)。
 /// 一旦读到横屏就置 false,之后 winSize 在默认模式下不再进 intercept。
 static WINSIZE_STALE: AtomicBool = AtomicBool::new(true);
@@ -9031,7 +9052,7 @@ const UI43_CALLSITES: &[u32] = &[
 /// (前三个在 -[InGameScene init] 里 addChild,NewSceneStoryLayer 在 -[GameNewScene addMainVillageLayer:]
 /// 里和 NewSceneLevelUp/OscarDialogueLayer 挂到同一父节点)。四个类的 ccTouchesEnded:withEvent:
 /// (0x115584/0x1deac0/0x386bb0/0x32efd4)只调 nextStep、不读坐标,所以同样不需要补 UI43_CODE_RANGES。
-/// 整屏插图 story%d_wide(1792 宽)直接挂在层上,走 ui43_stretch_child 的 WIDE-KEEP 分支,不会被压扁。
+/// 整屏插图 story%d_wide(1846 宽)直接挂在层上,走 ui43_stretch_child 的 WIDE-KEEP 分支,不会被压扁。
 /// ★插入时按字节序(与 &str 的 Ord 一致),否则 binary_search 静默失效。
 const UI43_OFFSET_CLASSES: &[&str] = &[
     "AcceptFriendsLayer", "AccountBindingLayer", "AchieveSystemLayer", "AchivementLayer",
@@ -9221,20 +9242,12 @@ fn ui43_sels(env: &mut Environment) -> Ui43Sels {
     }
 }
 
-/// [MoleWorld 宽屏适配·诊断] [UI43] 逐节点日志:MOLE_UI43_DEBUG=1 开、=0 关。
-/// **iOS 真机默认开**(没有环境变量,而 v2 虚拟世界方案仍在验收期;量很小:面板进场/铺底/子视图右移
-/// 各一行,坐标换算前 40 次 + 之后每 200 次一行)。桌面默认关。验收结束后把 iOS 也改回默认关。
+/// [MoleWorld 宽屏适配·诊断] [UI43] 逐节点日志:MOLE_UI43_DEBUG=1 才开。
+/// [2026-12-24 第二十轮] iOS 以前默认开着(方案验收期没有别的办法看日志),现在各平台一律默认关;原先单独给逐触摸日志
+/// 用的 ui43_debug_touch 也就不需要了。
 fn ui43_debug() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("MOLE_UI43_DEBUG").map(|v| v != "0").unwrap_or(cfg!(target_os = "ios")))
-}
-
-/// [2026-11-07 第十九轮 R19-H-1] 逐触摸事件的 [UI43] 日志(滚动表格命中换算、坐标换算)只在显式设了 MOLE_UI43_DEBUG=1 时打。
-/// iOS 上 ui43_debug() 默认开(界面进场等低频日志留着排查 TestFlight),但这两类每次按下/移动都会走到:拖建造商店、
-/// 选关等居中界面里的列表时每个移动事件同步写一行(SDL_Log → NSLog + 日志文件),解释器上拖得越久越卡。
-fn ui43_debug_touch() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("MOLE_UI43_DEBUG").map(|v| v != "0").unwrap_or(false))
+    *S.get_or_init(|| std::env::var("MOLE_UI43_DEBUG").is_ok_and(|v| v != "0"))
 }
 
 /// [MoleWorld 宽屏适配·诊断] 对象的运行时类名(nil → "nil")。
@@ -9292,7 +9305,7 @@ fn ui43_stretch_child(env: &mut Environment, ch: id, off: f32, real_w: f32, s: &
     let pos: CGPoint = msg_send(env, (ch, s.pos));
     let ap: CGPoint = msg_send(env, (ch, s.ap));
     let rel: bool = msg_send(env, (ch, s.rel_ap));
-    // [2026-09-16] 只拉宽、不压窄:本来就不窄于真实宽的底图(宽屏宽版底图 X_wide.png 是 1792 宽;
+    // [2026-09-16] 只拉宽、不压窄:本来就不窄于真实宽的底图(宽屏宽版底图 X_wide.png 是 1846 宽;
     //   头像面板底图游戏自己拉到 1228.8)以前也按 real_w/cs.w 重设 scaleX,会被横向压扁——
     //   钓鱼 fishbgiPad_wide.png 被压到 0.66 倍。这类图保持原缩放,只在没盖住整屏时平移补齐
     //   (局部坐标需要盖住 [−off, real_w−off]);左右边缘按与下面同一套 nodeToParentTransform 公式、
@@ -9820,6 +9833,9 @@ fn photo_list_fit(env: &mut Environment, lr: u32) {
 /// 右边多露出约 700 点,房子全挤在左边;玩家第一次拖地图时原版 checkBounding 一夹,整个画面猛跳一大截。4:3 只差 62 点,不动。
 /// 挂在 initIconParent 上:两条载入路径(0x205dc、0x20a64)都是 resetPosAndZoom → setBkg → initIconParent。夹位置用原版自己的
 /// checkBounding;可活动范围查不到或比屏幕窄时不动。修改器的「视角归位」走同一处。
+///
+/// 黄金岛同样:-[HolidayVillageLayer init]@0x239218 把进岛位置写死成 (−540, −450),1664 宽的屏幕右边露出 44 点地图外的绿底,
+/// 拖一下才被夹回去。-[HolidayVillageLayer initVillageLayer]@0x23ce28 里 setAreas 在前、initIconParent 在最后,挂同一处。
 pub fn village_view_clamp(env: &mut Environment, layer: id) {
     let off = ui43_offset_x(env);
     if layer == nil || off < 1.0 {
@@ -9911,13 +9927,13 @@ fn shared_vines_align(env: &mut Environment) {
 }
 
 /// [2026-10-24 iPhone Duo] 标题页右下角那组按钮(设置/帮助/更多游戏/切换账号/弹出钮)在较窄的宽屏上挤到画面中间。
-/// -[MainMenuScene init]@0xb2dc0 把整屏底图(tag 12281,宽屏下 fs 层换成 1792×768 的 logoiPad_wide.png)放在 winSize 中心、
+/// -[MainMenuScene init]@0xb2dc0 把整屏底图(tag 12281,宽屏下 fs 层换成 1846×768 的 logoiPad_wide.png)放在 winSize 中心、
 /// 锚点 0.5,按钮菜单 CCMenu(tag 12282)position=(0,0) 挂在【底图】下;按钮位置由 popoutMenuPosition@0xb3dec 等按
 /// winSize.宽 − 按钮宽/2 算(MainMenuScene 在 KEEP_REAL_WIDTH 名单,winSize 是真实宽 W),即假定底图局部原点就是屏幕左边。
-/// 原版底图 1024 宽、屏幕也 1024 宽,两者重合;换成 1792 宽的宽版底图后局部原点落在屏幕 W/2 − 896,按钮整体左移 896 − W/2:
-/// W=1670 时只左移 61 不明显,iPhone Duo 外屏 W=1117 左移 337、11 英寸 iPad W≈1105 左移 344,按钮压住「点击进入游戏」。
-/// 修法:进场时把这个菜单的 x 设成 896 − 底图.x(底图 x = W/2),菜单原点回到屏幕左边;弹出/收起动画都在菜单局部坐标里算,
-/// 点击判定走 CCMenu 的真实变换,一并跟着对。只认 1792 宽、锚点 0.5、缩放 1 的底图,其余情况不动。
+/// 原版底图 1024 宽、屏幕也 1024 宽,两者重合;换成 1846 宽的宽版底图后局部原点落在屏幕 W/2 − 923,按钮整体左移 923 − W/2:
+/// W=1670 时左移 88 不明显,iPhone Duo 外屏 W=1117 左移 364、11 英寸 iPad W≈1105 左移 370,按钮压住「点击进入游戏」。
+/// 修法:进场时把这个菜单的 x 设成 923 − 底图.x(底图 x = W/2),菜单原点回到屏幕左边;弹出/收起动画都在菜单局部坐标里算,
+/// 点击判定走 CCMenu 的真实变换,一并跟着对。只认 1846 宽、锚点 0.5、缩放 1 的底图,其余情况不动。
 fn main_menu_wide_align(env: &mut Environment) {
     let scene: id = Ptr::from_bits(env.cpu.regs()[0]);
     if scene == nil {
@@ -9985,13 +10001,13 @@ fn ui43_on_add_child(env: &mut Environment) {
     }
 }
 
-/// [2026-09-16] 宽屏宽版底图按设计锚点对齐。fs 层在宽屏下把 1024×768 整屏底图换成 X_wide.png(1792×768),
-/// 宽图是**原画居中、左右各外扩 384** 生成的。游戏按 1024 宽设计摆放:锚点居中的(钓鱼 fishbg)换图后原画
+/// [2026-09-16] 宽屏宽版底图按设计锚点对齐。fs 层在宽屏下把 1024×768 整屏底图换成 X_wide.png(1846×768),
+/// 宽图是**原画居中、左右各外扩 411** 生成的。游戏按 1024 宽设计摆放:锚点居中的(钓鱼 fishbg)换图后原画
 /// 仍对准设计坐标;锚点贴左的(-[MinerGame setBg]@0x1380d8、-[Plow setBg]@0x15359c 都是
-/// setAnchorPoint:(0,0) + setPosition:(0,0),再加到 fakeParent 容器上)换图后原画整体偏右 384,矿石/木桩
+/// setAnchorPoint:(0,0) + setPosition:(0,0),再加到 fakeParent 容器上)换图后原画整体偏右 411,矿石/木桩
 /// 与底图错位;叠加 UI43 根层右移后左侧还露出下面的村庄。
 /// 修法:加进节点树时(addChild:z:tag: 是 cocos2d 所有 addChild 变体的汇合点)把锚点 x 从设计锚点 a
-/// 映射成 (a·1024 + 384)/1792,原画左边缘就回到按 1024 宽设计时的位置。只认 contentSize 恰为 1792×768、
+/// 映射成 (a·1024 + 411)/1846,原画左边缘就回到按 1024 宽设计时的位置。只认 contentSize 恰为 1846×768、
 /// scaleX=1、锚点 x 恰为 0 或 1 的 CCSprite:映射后的锚点不再是 0/1,重复触发(子类 addChild 转发 super、
 /// 同一精灵再次加入)天然幂等;锚点 0.5 映射后仍是 0.5,不用处理。4:3 下 is_widescreen() 为假,不进这里。
 fn wide_bg_align_on_add_child(env: &mut Environment) {
@@ -10016,12 +10032,46 @@ fn wide_bg_align_on_add_child(env: &mut Environment) {
             static N: AtomicU32 = AtomicU32::new(0);
             if N.fetch_add(1, O) < 20 {
                 let (ax, ay) = (ap.x, ap.y);
-                log!("[宽屏底图] 1792×768 宽版底图锚点 ({},{}) → ({},{}),原画对齐 1024 设计坐标", ax, ay, nx, ay);
+                log!("[宽屏底图] 1846×768 宽版底图锚点 ({},{}) → ({},{}),原画对齐 1024 设计坐标", ax, ay, nx, ay);
             }
         }
     }
     for (i, v) in saved.iter().enumerate() {
         env.cpu.regs_mut()[i] = *v;
+    }
+}
+
+/// cocos2d 的默认像素格式:+[CCTexture2D setDefaultAlphaPixelFormat:]@0x2e7c94 写的全局量。1 = RGBA8888,7 = RGBA4444。
+const DEFAULT_ALPHA_FORMAT: u32 = 0xb3bce0;
+/// 正在按全彩载入宽版底图时,原来的默认像素格式;u32::MAX = 没有在载入。
+static WIDE_BG_OLD_FORMAT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// [2026-12-24 第二十轮] 宽版整屏底图按 RGBA8888 载入。游戏默认格式是 RGBA4444,每通道只有 16 级:原画是平涂,压了看不出;
+/// 两侧外扩的部分有细微明暗,压完变成一块块斑,接缝两边还会各自取整、差出一级。-[CCTexture2D initWithImage:resolutionType:]
+/// @0x2e6e28 在 0x2e6f40 读默认格式,最后发 initWithData:pixelFormat:…(0x2e71cc):进门换成全彩,走到那一步就改回去。
+/// 万一中途退出(图比最大纹理还大),下一张图进门时先改回去。只认宽版底图的两种尺寸。
+fn wide_bg_full_color(env: &mut Environment, sel: &str) {
+    let format: MutPtr<u32> = Ptr::from_bits(DEFAULT_ALPHA_FORMAT);
+    let old = WIDE_BG_OLD_FORMAT.swap(u32::MAX, O);
+    if old != u32::MAX {
+        env.mem.write(format, old);
+    }
+    let image: id = Ptr::from_bits(env.cpu.regs()[2]);
+    if sel != "initWithImage:resolutionType:" || image == nil {
+        return;
+    }
+    let r = env.cpu.regs();
+    let saved = [r[0], r[1], r[2], r[3]];
+    let cg_sel = env.objc.register_host_selector("CGImage".to_string(), &mut env.mem);
+    let cg: id = msg_send(env, (image, cg_sel));
+    env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+    if cg == nil {
+        return;
+    }
+    let size = crate::frameworks::core_graphics::cg_image::borrow_image(&env.objc, cg).dimensions();
+    if matches!(size, (1846, 768) | (1536, 640)) {
+        WIDE_BG_OLD_FORMAT.store(env.mem.read(format), O);
+        env.mem.write(format, 1);
     }
 }
 
@@ -10282,7 +10332,7 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
                     q.x = -1.0e6;
                 }
                 env.mem.write(MutPtr::<CGPoint>::from_bits(regs[0]), q);
-                if ui43_debug_touch() {
+                if ui43_debug() {
                     let (qx, qy) = (q.x, q.y);
                     log!("[UI43] 滚动表格命中 lr={:#x} 世界点 → 设计 ({:.0},{:.0})", lr, qx, qy);
                 }
@@ -10320,7 +10370,7 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
                 }
             };
             env.mem.write(MutPtr::<CGPoint>::from_bits(regs[0]), out);
-            if ui43_debug_touch() {
+            if ui43_debug() {
                 static N: AtomicU32 = AtomicU32::new(0);
                 let n = N.fetch_add(1, O);
                 if n < 40 || n % 200 == 0 {
@@ -10726,6 +10776,68 @@ const PORTER_FREE_SPOT_MAX_RING: i32 = 12;
 /// [2026-10-29 R18-D-1] 判定通过、挪过去后重判仍是红色(底边未扩建)的最多试挪次数;每次挪都会带动视角。
 const PORTER_FREE_SPOT_MAX_MOVES: i32 = 4;
 
+/// [2026-12-24 第二十轮] 把手上的物件放到指定的格,镜头跟过去。镜头没缩放时就是原版 -[Porter moveToBaseTile:]@0x2fbb8。
+/// 镜头缩放过时原版对不上:它按没缩放的坐标挪镜头(0x2fd10~0x2fd50);放大超过 1 倍时干脆不认传进来的格,把物件改放到挪完之后的
+/// 屏幕中央(0x2fd84 → 0x2fe4a),逐格试放永远落在别处,镜头还会跳走。这时照它的步骤直接放到那一格,镜头按实际倍数对准,
+/// 确认按钮照 -[Porter touchEnd:]@0x30d8a 的写法跟过去。
+fn porter_put_on_tile(env: &mut Environment, porter: id, tile: id) {
+    let village = crate::mole_dev::main_village_layer(env);
+    let scale: f32 = if village == nil {
+        1.0
+    } else {
+        let s = island_sel(env, "scale");
+        msg_send(env, (village, s))
+    };
+    let offs = (
+        peek_u32(env, 0xb032a4), // baseTile
+        peek_u32(env, 0xb032a0), // lastBaseTile
+        peek_u32(env, 0xb03284), // objSprite
+        peek_u32(env, 0xb0327c), // objData
+    );
+    let (Some(base), Some(last), Some(sprite), Some(data)) = offs else {
+        return;
+    };
+    if (scale - 1.0).abs() < 0.001 {
+        let s = island_sel(env, "moveToBaseTile:");
+        let _: () = msg_send(env, (porter, s, tile));
+        return;
+    }
+    let field = |off: u32| MutPtr::<id>::from_bits(porter.to_bits() + off);
+    let old: id = env.mem.read(field(base).cast_const());
+    if old != nil {
+        let s = island_sel(env, "isDummy");
+        let dummy: bool = msg_send(env, (old, s));
+        if dummy {
+            release(env, old);
+        }
+    }
+    env.mem.write(field(base), tile);
+    let s = island_sel(env, "calcBasePoint");
+    let at: CGPoint = msg_send(env, (porter, s));
+    let sprite: id = env.mem.read(field(sprite).cast_const());
+    let data: id = env.mem.read(field(data).cast_const());
+    let s = island_sel(env, "setPosition:");
+    let _: () = msg_send(env, (sprite, s, at));
+    let s = island_sel(env, "objectId");
+    let object_id: u32 = msg_send(env, (data, s));
+    let s = island_sel(env, "adjustPositionInRect:objectId:");
+    let _: () = msg_send(env, (porter, s, sprite, object_id));
+    env.mem.write(field(last), tile);
+    let view = CGPoint {
+        x: UI43_W / 2.0 + ui43_offset_x(env) - at.x * scale,
+        y: UI43_H / 2.0 - at.y * scale,
+    };
+    let s = island_sel(env, "moveTo:");
+    let _: () = msg_send(env, (village, s, view));
+    let s = island_sel(env, "checkCanPut");
+    let _: bool = msg_send(env, (porter, s));
+    let menu_class = env.objc.get_known_class("EditMenuLayer", &mut env.mem);
+    let s = island_sel(env, "sharedInstance");
+    let menu: id = msg_send(env, (menu_class, s));
+    let s = island_sel(env, "update:");
+    let _: () = msg_send(env, (menu, s, sprite));
+}
+
 /// [2026-10-28] 占卜奖励 / 连续购买的物件不再压在别的物件上变红。
 /// 原版 -[Porter attachObjectWithHouseLevel:data:]@0x298bc 在 canMultiPut 时调 -[Porter checkCanPutNewPos:]@0x2968c,
 /// 只试上一件四周 8 个邻位(按物件尺寸偏移),都放不下就原样返回上一件的格,0x29eae moveToBaseTile: 把新物件压在上一件上,
@@ -10786,7 +10898,13 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
     let (porter_id, origin_id) = (id::from_bits(porter), id::from_bits(origin));
     let cal_s = island_sel(env, "calNewTile:offsetX:offsetY:");
     let check_s = island_sel(env, "checkCanPut:");
-    let move_s = island_sel(env, "moveToBaseTile:");
+    // 圆心可能是地图外临时造的「虚拟格」(tileAtPos:needDummy:1):它只由 baseTile 持有,试挪一次就被放掉,后面还要拿它算
+    // 邻格、找不到空位时还要挪回去,所以先留住。
+    let dummy_s = island_sel(env, "isDummy");
+    let origin_is_dummy: bool = msg_send(env, (origin_id, dummy_s));
+    if origin_is_dummy {
+        retain(env, origin_id);
+    }
     let mut moved = false;
     let mut tries = 0;
     let mut found: Option<(id, i32, i32)> = None;
@@ -10815,7 +10933,7 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
                 }
                 // 底边判定 0x3009c [self isBeyondMapBottom] 读当前四个顶点 points,判定时还没跟着换;挪过去后
                 // moveToBaseTile: 会按新格重判(0x30002/0x2fe28 checkCanPut),再读一次 canPut,仍红就接着找。
-                let _: () = msg_send(env, (porter_id, move_s, tile));
+                porter_put_on_tile(env, porter_id, tile);
                 moved = true;
                 let now: u8 = env.mem.read(ConstPtr::<u8>::from_bits(porter + can_put_off));
                 if now != 0 {
@@ -10831,8 +10949,10 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
     }
     let Some((tile, a, b)) = found else {
         if moved {
-            // 试挪过但都还是红的:挪回原来的格,保持原版落点。
-            let _: () = msg_send(env, (porter_id, move_s, origin_id));
+            // 试挪过但都还是红的:挪回原来的格,保持原版落点(虚拟格留住的那一份交还给 baseTile)。
+            porter_put_on_tile(env, porter_id, origin_id);
+        } else if origin_is_dummy {
+            release(env, origin_id);
         }
         log!(
             "[摆放] 放下的物件是红色,{} 圈内找不到空位(试挪 {} 次),保持原位",
@@ -10843,6 +10963,9 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
     };
     if let Some(off) = peek_u32(env, 0xb032a0) {
         env.mem.write(MutPtr::<u32>::from_bits(porter + off), tile.to_bits());
+    }
+    if origin_is_dummy {
+        release(env, origin_id);
     }
     log!("[摆放] 放下的物件是红色,已挪到最近的空位(偏移 {} 格,{} 格)", a, b);
 }
@@ -11252,6 +11375,7 @@ fn island_purge_village_store(env: &mut Environment) {
 /// iPad 宽 1024 < 1590 没事;手机宽 1670 时 1.0 × 1590 < 屏宽,-[InGameLayer checkBounding]@0x240434 的左右界反了,
 /// 位置每次都被夹到两端之一。这里只把原版自己的缩放下限提前到进岛后应用:当前缩放低于下限就 setScale: 到下限,再让原版
 /// checkBounding 夹位置。4:3 和 iPad 上下限 ≤ 1,不触发。在岛存档节拍里调用(宿主自排的选择子,栈上没有游戏方法体,可以发消息)。
+/// [2026-12-24 第二十轮] 岛图层建好时先应用一次(initIconParent),进岛第一秒不再跳一下;节拍里的这次照旧兜底(岛上扩地、转屏后)。
 fn island_apply_min_zoom(env: &mut Environment) {
     let Some(mgr) = peek_u32(env, 0xb40be0).filter(|&p| p != 0) else {
         return;
@@ -11259,7 +11383,10 @@ fn island_apply_min_zoom(env: &mut Environment) {
     let Some(layer_bits) = peek_ivar(env, mgr, 0xb06008).filter(|&p| p != 0) else {
         return;
     };
-    let layer: id = Ptr::from_bits(layer_bits);
+    island_fit_min_zoom(env, Ptr::from_bits(layer_bits));
+}
+
+fn island_fit_min_zoom(env: &mut Environment, layer: id) {
     let s_area = env.objc.register_host_selector("curVisibleArea".to_string(), &mut env.mem);
     let s_scale = env.objc.register_host_selector("scale".to_string(), &mut env.mem);
     let area: CGRect = msg_send(env, (layer, s_area));
@@ -11572,14 +11699,22 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
         ui43_center_on_enter(env);
         return false;
     }
-    if class == "VillageLayer" && sel == "initIconParent" {
+    if class == "CCTexture2D" && sel.starts_with("initWith") {
+        wide_bg_full_color(env, sel);
+        return false;
+    }
+    if sel == "initIconParent" && matches!(class, "VillageLayer" | "HolidayVillageLayer") {
         let saved = [
             env.cpu.regs()[0],
             env.cpu.regs()[1],
             env.cpu.regs()[2],
             env.cpu.regs()[3],
         ];
-        village_view_clamp(env, Ptr::from_bits(saved[0]));
+        let layer: id = Ptr::from_bits(saved[0]);
+        if class == "HolidayVillageLayer" {
+            island_fit_min_zoom(env, layer);
+        }
+        village_view_clamp(env, layer);
         for (i, v) in saved.iter().enumerate() {
             env.cpu.regs_mut()[i] = *v;
         }

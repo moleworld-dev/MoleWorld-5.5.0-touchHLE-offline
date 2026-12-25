@@ -163,15 +163,15 @@
 		<key>bg_3.png</key>
 		<dict>
 			<key>frame</key>
-			<string>{{0,0},{1792,768}}</string>
+			<string>{{0,0},{1846,768}}</string>
 			<key>offset</key>
 			<string>{0,0}</string>
 			<key>rotated</key>
 			<false/>
 			<key>sourceColorRect</key>
-			<string>{{0,0},{1792,768}}</string>
+			<string>{{0,0},{1846,768}}</string>
 			<key>sourceSize</key>
-			<string>{1792,768}</string>
+			<string>{1846,768}</string>
 		</dict>
 		<key>flour1.png</key>
 		<dict>

@@ -114,7 +114,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         msg![env; file_manager fileExistsAtPath:path]
     };
     if !exists {
-        log!("[NSBundle bundleWithPath:{:?}] -> nil (no such bundle)", path_str);
+        log_dbg!("[NSBundle bundleWithPath:{:?}] -> nil (no such bundle)", path_str);
         return nil;
     }
     // The path exists in the guest filesystem: build a real NSBundle for it.
