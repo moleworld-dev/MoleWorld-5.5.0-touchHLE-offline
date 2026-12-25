@@ -20,6 +20,7 @@ use crate::mem::{ConstVoidPtr, Mem, Ptr};
 #[allow(dead_code)]
 mod diff;
 mod arm;
+mod fast;
 mod thumb16;
 mod thumb32;
 mod vfp;
@@ -49,6 +50,11 @@ const INTERP_TRACE: bool = cfg!(any(feature = "interp_debug", debug_assertions))
 /// 只 +1 计数 +1 分支(~1.05x),不写 trace 环、不做 DERAIL 检测。记账全开(INTERP_TRACE)时一并开启,
 /// 与 iOS 侧原来 `#[cfg(any(interp_debug, interp_hb, debug_assertions))]` 的范围一致。
 const INTERP_HB: bool = INTERP_TRACE || cfg!(feature = "interp_hb");
+
+/// 是否启用已译码指令缓存(fast.rs)。逐指令诊断(心跳、记账、实时对拍)都写在 step_one 里,
+/// 打开任一种时就全部走 step_one。
+const FAST_PATH: bool = !INTERP_HB
+    && !cfg!(all(feature = "cpu_dynarmic", feature = "cpu_interpreter", not(test)));
 
 /// CPU context for guest thread switches. Layout is the interpreter's own (only
 /// the interpreter reads it); when the dynarmic backend is also compiled (P1
@@ -82,6 +88,8 @@ impl CpuContext {
     }
 }
 
+/// repr(C):fast.rs 把 `regs` 与紧随其后的 `extregs` 当成一张 80 个字的寄存器表用。
+#[repr(C)]
 pub struct InterpreterCpu {
     regs: [u32; 16],
     /// VFP/NEON register file (s0-s31 / d0-d31 alias), as raw words.
@@ -125,7 +133,8 @@ pub struct InterpreterCpu {
     diff_insn: u32,
     #[cfg(all(feature = "cpu_dynarmic", feature = "cpu_interpreter"))]
     diff_pending: bool,
-    // P1: ITSTATE cache + PC->decoded-instruction cache.
+    /// 已译码指令缓存(fast.rs)。
+    code: fast::CodeCache,
 }
 
 impl InterpreterCpu {
@@ -157,6 +166,7 @@ impl InterpreterCpu {
             diff_insn: 0,
             #[cfg(all(feature = "cpu_dynarmic", feature = "cpu_interpreter"))]
             diff_pending: false,
+            code: fast::CodeCache::new(),
         })
     }
 
@@ -205,9 +215,9 @@ impl InterpreterCpu {
     pub fn set_fpscr(&mut self, v: u32) {
         self.fpscr = v;
     }
-    pub fn invalidate_cache_range(&mut self, _base: u32, _size: u32) {
-        // P0: no-op. P1: clears the PC->decoded-instruction cache (dyld rewrites
-        // stubs to SVCs and calls this).
+    /// 改写客体代码后必须调用(dyld 改桩、补丁开关、gdb 断点),否则会继续执行旧的译码结果。
+    pub fn invalidate_cache_range(&mut self, base: u32, size: u32) {
+        self.code.invalidate(base, size);
     }
 
     pub fn swap_context(&mut self, ctx: &mut CpuContext) {
@@ -532,6 +542,14 @@ impl InterpreterCpu {
         match ticks {
             None => self.step_one(mem),
             Some(budget) => loop {
+                // 常用指令走已译码缓存(fast.rs),它不认的那一条退回 step_one;IT 块中途进入也走 step_one。
+                if FAST_PATH && *budget > 0 && self.cpsr & fast::IT_BITS == 0 {
+                    match self.run_fast(mem, budget) {
+                        fast::Exit::Budget => return CpuState::Normal,
+                        fast::Exit::Svc(imm) => return CpuState::Svc(imm),
+                        fast::Exit::Slow => {}
+                    }
+                }
                 let st = self.step_one(mem);
                 *budget = budget.saturating_sub(1);
                 match st {
