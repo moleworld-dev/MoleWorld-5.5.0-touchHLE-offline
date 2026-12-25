@@ -1967,6 +1967,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
                 | "setVipValueOfNextLevel:"
                 | "reset"
         ),
+        "CommonEffectController" => sel == "resetSecondsInToday",
         "iMoleVillageAppDelegate" => matches!(
             sel,
             "applicationWillResignActive:"
@@ -2007,6 +2008,18 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         }
         "UserVIPInfoData" => vip_hook(env, sel),
         "iMoleVillageAppDelegate" => app_lifecycle(env, sel),
+        // [2026-12-24 第二十轮] 回前台、电脑睡醒重新对钟时,原版只换房子贴图、萤火虫和音乐,盖住全村的夜色要等跨过半点
+        // (-[CommonEffectController innerupdate4DayNight:] 0x321f7e)才重算。修改器切过昼夜以后两边就对不上,最长半小时。
+        // 把它记着的半点(hourInToday_,槽 0xb07750)作废,一秒内由它自己算回来。
+        "CommonEffectController" if sel == "resetSecondsInToday" => {
+            let controller = env.cpu.regs()[0];
+            if controller != 0 {
+                let offset = crate::mole_dev::ivar_offset(env, 0xb07750, 12);
+                let hour = crate::mem::MutPtr::<f32>::from_bits(controller + offset);
+                env.mem.write(hour, -1.0f32);
+            }
+            None
+        }
         _ => None,
     }
 }
