@@ -20,15 +20,15 @@
 		<key>bg.png</key>
 		<dict>
 			<key>frame</key>
-			<string>{{0,0},{1792,768}}</string>
+			<string>{{0,0},{1846,768}}</string>
 			<key>offset</key>
 			<string>{0,0}</string>
 			<key>rotated</key>
 			<false/>
 			<key>sourceColorRect</key>
-			<string>{{0,0},{1792,768}}</string>
+			<string>{{0,0},{1846,768}}</string>
 			<key>sourceSize</key>
-			<string>{1792,768}</string>
+			<string>{1846,768}</string>
 		</dict>
 		<key>boy1.png</key>
 		<dict>
@@ -150,13 +150,13 @@
 		<key>femaleRoom.png</key>
 		<dict>
 			<key>frame</key>
-			<string>{{987,844},{200,536}}</string>
+			<string>{{1470,1660},{360,536}}</string>
 			<key>offset</key>
-			<string>{0,0}</string>
+			<string>{80,0}</string>
 			<key>rotated</key>
 			<true/>
 			<key>sourceColorRect</key>
-			<string>{{0,0},{200,536}}</string>
+			<string>{{0,0},{360,536}}</string>
 			<key>sourceSize</key>
 			<string>{200,536}</string>
 		</dict>
@@ -319,13 +319,13 @@
 		<key>maleRoom.png</key>
 		<dict>
 			<key>frame</key>
-			<string>{{0,769},{200,536}}</string>
+			<string>{{930,1660},{360,536}}</string>
 			<key>offset</key>
-			<string>{0,0}</string>
+			<string>{-80,0}</string>
 			<key>rotated</key>
 			<true/>
 			<key>sourceColorRect</key>
-			<string>{{0,0},{200,536}}</string>
+			<string>{{0,0},{360,536}}</string>
 			<key>sourceSize</key>
 			<string>{200,536}</string>
 		</dict>

@@ -8823,6 +8823,11 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         || (class == "ArrowSprite" && sel == "setArrowPos:direction:")
         // [2026-12-24 第二十轮] 活动公告板关闭时先保住自己(见 intercept 里的 ActivityBulletinLayer 臂)。
         || (class == "ActivityBulletinLayer" && sel == "closeActionCenter")
+        // [2026-12-24 第二十轮] 宽版整屏底图按全彩载入(见 wide_bg_full_color)。
+        || (class == "CCTexture2D"
+            && ((sel == "initWithImage:resolutionType:" && crate::window::is_widescreen())
+                || (sel == "initWithData:pixelFormat:pixelsWide:pixelsHigh:contentSize:"
+                    && WIDE_BG_OLD_FORMAT.load(O) != u32::MAX)))
         // [2026-11-07 第十九轮 R19-E-3] 小游戏期间 iOS 边缘系统手势延迟(见 mini_game_edge_gestures)。
         || (class == "MiniGameManager"
             && matches!(
@@ -8841,8 +8846,9 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
 /// [MoleWorld 宽屏适配·UI 4:3 虚拟化] 喂给白名单 UI 的原生设计尺寸(iPad landscape 4:3)。
 const UI43_W: f32 = 1024.0;
 const UI43_H: f32 = 768.0;
-/// [2026-09-16] 宽屏宽版整屏底图 X_wide.png 的宽度(fs.rs 重定向,20d64e9 生成:原画居中、左右各外扩 384)。
-const WIDE_BG_W: f32 = 1792.0;
+/// [2026-09-16] 宽屏宽版整屏底图 X_wide.png 的宽度(fs.rs 重定向;原画居中、左右各外扩 411)。
+/// 比最宽的逻辑屏(768×2.4=1843)还宽一点,任何屏幕都不露边;换底图时这里要和图宽一致。
+const WIDE_BG_W: f32 = 1846.0;
 /// [同步 iOS 2026-09-16] cocos2d 缓存的 winSize 是否可能仍是启动时的竖屏值(见 intercept 里「启动第一屏」臂)。
 /// 一旦读到横屏就置 false,之后 winSize 在默认模式下不再进 intercept。
 static WINSIZE_STALE: AtomicBool = AtomicBool::new(true);
@@ -9031,7 +9037,7 @@ const UI43_CALLSITES: &[u32] = &[
 /// (前三个在 -[InGameScene init] 里 addChild,NewSceneStoryLayer 在 -[GameNewScene addMainVillageLayer:]
 /// 里和 NewSceneLevelUp/OscarDialogueLayer 挂到同一父节点)。四个类的 ccTouchesEnded:withEvent:
 /// (0x115584/0x1deac0/0x386bb0/0x32efd4)只调 nextStep、不读坐标,所以同样不需要补 UI43_CODE_RANGES。
-/// 整屏插图 story%d_wide(1792 宽)直接挂在层上,走 ui43_stretch_child 的 WIDE-KEEP 分支,不会被压扁。
+/// 整屏插图 story%d_wide(1846 宽)直接挂在层上,走 ui43_stretch_child 的 WIDE-KEEP 分支,不会被压扁。
 /// ★插入时按字节序(与 &str 的 Ord 一致),否则 binary_search 静默失效。
 const UI43_OFFSET_CLASSES: &[&str] = &[
     "AcceptFriendsLayer", "AccountBindingLayer", "AchieveSystemLayer", "AchivementLayer",
@@ -9292,7 +9298,7 @@ fn ui43_stretch_child(env: &mut Environment, ch: id, off: f32, real_w: f32, s: &
     let pos: CGPoint = msg_send(env, (ch, s.pos));
     let ap: CGPoint = msg_send(env, (ch, s.ap));
     let rel: bool = msg_send(env, (ch, s.rel_ap));
-    // [2026-09-16] 只拉宽、不压窄:本来就不窄于真实宽的底图(宽屏宽版底图 X_wide.png 是 1792 宽;
+    // [2026-09-16] 只拉宽、不压窄:本来就不窄于真实宽的底图(宽屏宽版底图 X_wide.png 是 1846 宽;
     //   头像面板底图游戏自己拉到 1228.8)以前也按 real_w/cs.w 重设 scaleX,会被横向压扁——
     //   钓鱼 fishbgiPad_wide.png 被压到 0.66 倍。这类图保持原缩放,只在没盖住整屏时平移补齐
     //   (局部坐标需要盖住 [−off, real_w−off]);左右边缘按与下面同一套 nodeToParentTransform 公式、
@@ -9914,13 +9920,13 @@ fn shared_vines_align(env: &mut Environment) {
 }
 
 /// [2026-10-24 iPhone Duo] 标题页右下角那组按钮(设置/帮助/更多游戏/切换账号/弹出钮)在较窄的宽屏上挤到画面中间。
-/// -[MainMenuScene init]@0xb2dc0 把整屏底图(tag 12281,宽屏下 fs 层换成 1792×768 的 logoiPad_wide.png)放在 winSize 中心、
+/// -[MainMenuScene init]@0xb2dc0 把整屏底图(tag 12281,宽屏下 fs 层换成 1846×768 的 logoiPad_wide.png)放在 winSize 中心、
 /// 锚点 0.5,按钮菜单 CCMenu(tag 12282)position=(0,0) 挂在【底图】下;按钮位置由 popoutMenuPosition@0xb3dec 等按
 /// winSize.宽 − 按钮宽/2 算(MainMenuScene 在 KEEP_REAL_WIDTH 名单,winSize 是真实宽 W),即假定底图局部原点就是屏幕左边。
-/// 原版底图 1024 宽、屏幕也 1024 宽,两者重合;换成 1792 宽的宽版底图后局部原点落在屏幕 W/2 − 896,按钮整体左移 896 − W/2:
-/// W=1670 时只左移 61 不明显,iPhone Duo 外屏 W=1117 左移 337、11 英寸 iPad W≈1105 左移 344,按钮压住「点击进入游戏」。
-/// 修法:进场时把这个菜单的 x 设成 896 − 底图.x(底图 x = W/2),菜单原点回到屏幕左边;弹出/收起动画都在菜单局部坐标里算,
-/// 点击判定走 CCMenu 的真实变换,一并跟着对。只认 1792 宽、锚点 0.5、缩放 1 的底图,其余情况不动。
+/// 原版底图 1024 宽、屏幕也 1024 宽,两者重合;换成 1846 宽的宽版底图后局部原点落在屏幕 W/2 − 923,按钮整体左移 923 − W/2:
+/// W=1670 时左移 88 不明显,iPhone Duo 外屏 W=1117 左移 364、11 英寸 iPad W≈1105 左移 370,按钮压住「点击进入游戏」。
+/// 修法:进场时把这个菜单的 x 设成 923 − 底图.x(底图 x = W/2),菜单原点回到屏幕左边;弹出/收起动画都在菜单局部坐标里算,
+/// 点击判定走 CCMenu 的真实变换,一并跟着对。只认 1846 宽、锚点 0.5、缩放 1 的底图,其余情况不动。
 fn main_menu_wide_align(env: &mut Environment) {
     let scene: id = Ptr::from_bits(env.cpu.regs()[0]);
     if scene == nil {
@@ -9988,13 +9994,13 @@ fn ui43_on_add_child(env: &mut Environment) {
     }
 }
 
-/// [2026-09-16] 宽屏宽版底图按设计锚点对齐。fs 层在宽屏下把 1024×768 整屏底图换成 X_wide.png(1792×768),
-/// 宽图是**原画居中、左右各外扩 384** 生成的。游戏按 1024 宽设计摆放:锚点居中的(钓鱼 fishbg)换图后原画
+/// [2026-09-16] 宽屏宽版底图按设计锚点对齐。fs 层在宽屏下把 1024×768 整屏底图换成 X_wide.png(1846×768),
+/// 宽图是**原画居中、左右各外扩 411** 生成的。游戏按 1024 宽设计摆放:锚点居中的(钓鱼 fishbg)换图后原画
 /// 仍对准设计坐标;锚点贴左的(-[MinerGame setBg]@0x1380d8、-[Plow setBg]@0x15359c 都是
-/// setAnchorPoint:(0,0) + setPosition:(0,0),再加到 fakeParent 容器上)换图后原画整体偏右 384,矿石/木桩
+/// setAnchorPoint:(0,0) + setPosition:(0,0),再加到 fakeParent 容器上)换图后原画整体偏右 411,矿石/木桩
 /// 与底图错位;叠加 UI43 根层右移后左侧还露出下面的村庄。
 /// 修法:加进节点树时(addChild:z:tag: 是 cocos2d 所有 addChild 变体的汇合点)把锚点 x 从设计锚点 a
-/// 映射成 (a·1024 + 384)/1792,原画左边缘就回到按 1024 宽设计时的位置。只认 contentSize 恰为 1792×768、
+/// 映射成 (a·1024 + 411)/1846,原画左边缘就回到按 1024 宽设计时的位置。只认 contentSize 恰为 1846×768、
 /// scaleX=1、锚点 x 恰为 0 或 1 的 CCSprite:映射后的锚点不再是 0/1,重复触发(子类 addChild 转发 super、
 /// 同一精灵再次加入)天然幂等;锚点 0.5 映射后仍是 0.5,不用处理。4:3 下 is_widescreen() 为假,不进这里。
 fn wide_bg_align_on_add_child(env: &mut Environment) {
@@ -10019,12 +10025,46 @@ fn wide_bg_align_on_add_child(env: &mut Environment) {
             static N: AtomicU32 = AtomicU32::new(0);
             if N.fetch_add(1, O) < 20 {
                 let (ax, ay) = (ap.x, ap.y);
-                log!("[宽屏底图] 1792×768 宽版底图锚点 ({},{}) → ({},{}),原画对齐 1024 设计坐标", ax, ay, nx, ay);
+                log!("[宽屏底图] 1846×768 宽版底图锚点 ({},{}) → ({},{}),原画对齐 1024 设计坐标", ax, ay, nx, ay);
             }
         }
     }
     for (i, v) in saved.iter().enumerate() {
         env.cpu.regs_mut()[i] = *v;
+    }
+}
+
+/// cocos2d 的默认像素格式:+[CCTexture2D setDefaultAlphaPixelFormat:]@0x2e7c94 写的全局量。1 = RGBA8888,7 = RGBA4444。
+const DEFAULT_ALPHA_FORMAT: u32 = 0xb3bce0;
+/// 正在按全彩载入宽版底图时,原来的默认像素格式;u32::MAX = 没有在载入。
+static WIDE_BG_OLD_FORMAT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// [2026-12-24 第二十轮] 宽版整屏底图按 RGBA8888 载入。游戏默认格式是 RGBA4444,每通道只有 16 级:原画是平涂,压了看不出;
+/// 两侧外扩的部分有细微明暗,压完变成一块块斑,接缝两边还会各自取整、差出一级。-[CCTexture2D initWithImage:resolutionType:]
+/// @0x2e6e28 在 0x2e6f40 读默认格式,最后发 initWithData:pixelFormat:…(0x2e71cc):进门换成全彩,走到那一步就改回去。
+/// 万一中途退出(图比最大纹理还大),下一张图进门时先改回去。只认宽版底图的两种尺寸。
+fn wide_bg_full_color(env: &mut Environment, sel: &str) {
+    let format: MutPtr<u32> = Ptr::from_bits(DEFAULT_ALPHA_FORMAT);
+    let old = WIDE_BG_OLD_FORMAT.swap(u32::MAX, O);
+    if old != u32::MAX {
+        env.mem.write(format, old);
+    }
+    let image: id = Ptr::from_bits(env.cpu.regs()[2]);
+    if sel != "initWithImage:resolutionType:" || image == nil {
+        return;
+    }
+    let r = env.cpu.regs();
+    let saved = [r[0], r[1], r[2], r[3]];
+    let cg_sel = env.objc.register_host_selector("CGImage".to_string(), &mut env.mem);
+    let cg: id = msg_send(env, (image, cg_sel));
+    env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+    if cg == nil {
+        return;
+    }
+    let size = crate::frameworks::core_graphics::cg_image::borrow_image(&env.objc, cg).dimensions();
+    if matches!(size, (1846, 768) | (1536, 640)) {
+        WIDE_BG_OLD_FORMAT.store(env.mem.read(format), O);
+        env.mem.write(format, 1);
     }
 }
 
@@ -11650,6 +11690,10 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             _ => {}
         }
         ui43_center_on_enter(env);
+        return false;
+    }
+    if class == "CCTexture2D" && sel.starts_with("initWith") {
+        wide_bg_full_color(env, sel);
         return false;
     }
     if sel == "initIconParent" && matches!(class, "VillageLayer" | "HolidayVillageLayer") {
