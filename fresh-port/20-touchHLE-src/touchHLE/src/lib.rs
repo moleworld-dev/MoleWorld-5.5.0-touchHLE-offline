@@ -526,6 +526,24 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
                 std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.to_path_buf()).display()
             ));
         }
+        // [2026-12-24 第二十轮] 在压缩软件里直接双击,整包会解到系统临时文件夹里运行,存档也写在那里,关掉压缩软件就一起删了。
+        // 已经有存档的不拦,免得取不出来。
+        #[cfg(windows)]
+        if let (Ok(here), Ok(temp)) = (
+            std::fs::canonicalize(&dir),
+            std::fs::canonicalize(std::env::temp_dir()),
+        ) {
+            // 有人把临时文件夹设成整块盘(如 D:\),那样盘上哪里都算临时文件夹,不能拦。
+            if temp.parent().is_some()
+                && here.starts_with(&temp)
+                && !dir.join(paths::SANDBOX_DIR).exists()
+            {
+                return Err(
+                    "游戏是在压缩包里直接打开的,存档会跟着临时文件一起被删掉。请先把压缩包解压到桌面或 D 盘,再打开里面的游戏。"
+                        .to_string(),
+                );
+            }
+        }
     }
 
     if options.dumping_options.symbols {
