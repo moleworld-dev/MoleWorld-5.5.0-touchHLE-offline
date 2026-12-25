@@ -2324,8 +2324,15 @@ fn node_or_singleton(env: &mut Environment, class_name: &str) -> id {
     // 地图物件(店铺、餐厅等)不一定挂在场景树上,再查 [[ObjectManager sharedManager] objects]。
     let om = node_or_singleton_via(env, "ObjectManager", "sharedManager");
     if om != nil {
+        // objects 是「编号 → 物件」的字典,取它的值数组再逐个看。
         let objects_sel = sel(env, "objects");
-        let objects: id = msg_send(env, (om, objects_sel));
+        let all_sel = sel(env, "allValues");
+        let dict: id = msg_send(env, (om, objects_sel));
+        let objects: id = if dict == nil {
+            nil
+        } else {
+            msg_send(env, (dict, all_sel))
+        };
         if objects != nil {
             let count_sel = sel(env, "count");
             let at_sel = sel(env, "objectAtIndex:");
@@ -2642,6 +2649,7 @@ fn parse_command_number<T: std::str::FromStr>(raw: &str, what: &str) -> Result<T
 ///   dev fps | dev grid | dev center | dev speed <倍率> → toggle_fps / toggle_map_grid / camera_center / set_time_scale
 ///   dev trace | dev unlock | dev store | dev weather <类型> → toggle_trace / unlock_interaction / open_building_store / weather
 ///   dev objs                                           → 对象表计数(ObjC::object_count,衡量触摸事件对象泄漏)
+///   dev pos <指针> <x> <y>                             → 把 dev tree 里的节点挪到指定位置(验证贴边、绕回逻辑)
 ///   dev porter                                         → 两个摆放器的状态(state/putRef/底座格/物件精灵位置/抓取记录)
 ///   quest main|time|vip|island <任务号>                → quest_jump
 ///   story <段号>                                       → story_play
@@ -2688,6 +2696,23 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
                     Err("请用 MOLE_TEST_CANVAS=宽x高 启动游戏再用这条命令".to_string())
                 }
             }
+            // [2026-12-24 第二十轮] 按指针(取自 dev tree)把节点挪到指定位置,直接验证贴边、绕回一类的逻辑。
+            ["pos", ptr, x, y] => {
+                let bits = u32::from_str_radix(ptr.trim_start_matches("0x"), 16)
+                    .map_err(|_| format!("指针「{}」不是合法的十六进制数", ptr))?;
+                let x: f32 = parse_command_number(x, "x")?;
+                let y: f32 = parse_command_number(y, "y")?;
+                let node: id = Ptr::from_bits(bits);
+                if node == nil
+                    || env.objc.get_host_object(node).is_none()
+                    || !env.objc.object_has_method_named(&env.mem, node, "setPosition:")
+                {
+                    return Err(format!("{} 不是能挪动的节点", ptr));
+                }
+                let set_pos = sel(env, "setPosition:");
+                let _: () = msg_send(env, (node, set_pos, crate::frameworks::core_graphics::CGPoint { x, y }));
+                Ok(format!("{} 已挪到 ({}, {})", ptr, x, y))
+            }
             // [2026-11-07 第十九轮] 对象表计数(衡量触摸事件对象泄漏,见 ObjC::object_count)。
             ["objs"] => Ok(format!("对象表 {} 个", env.objc.object_count())),
             // [2026-12-14] 按类统计对象数,并列出比上一次调用增加最多的类(找泄漏)。
@@ -2711,6 +2736,10 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
                 } else {
                     out.push_str(" 已记基准,再调一次看增量");
                 }
+                // 完整清单另写一行,方便拿两次相同状态直接相减。
+                let mut all: Vec<_> = cur.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+                all.sort();
+                log!("[对象清单] {}", all.join(" "));
                 *prev = Some(cur);
                 // 新出现且还活着的字符串抽样(看泄漏的是什么内容)。
                 static SEEN: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
@@ -2720,7 +2749,7 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
                     let mut n = 0;
                     out.push_str(" 新字符串抽样:");
                     for &o in ids.iter() {
-                        if n >= 10 {
+                        if n >= 60 {
                             break;
                         }
                         if old.contains(&o.to_bits()) {
@@ -2729,12 +2758,97 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
                         let isa = crate::objc::ObjC::read_isa(o, &env.mem);
                         if env.objc.try_get_class_name(isa) == Some("_touchHLE_NSString") {
                             let v = crate::frameworks::foundation::ns_string::to_rust_string(env, o);
-                            out.push_str(&format!(" 「{}」", v.chars().take(40).collect::<String>()));
+                            let v = v.replace('\n', " ");
+                            out.push_str(&format!(" 「{}」", v.chars().take(30).collect::<String>()));
                             n += 1;
                         }
                     }
                 }
                 *seen = Some(ids.iter().map(|o| o.to_bits()).collect());
+                Ok(out)
+            }
+            // [2026-12-24 第二十轮] 找没放掉的界面:比上一次调用多出来的 cocos2d 节点各自挂在哪个顶层节点下(带引用计数)。
+            ["roots"] => {
+                static SEEN: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+                let node_cls = env.objc.get_known_class("CCNode", &mut env.mem);
+                let parent = ivar_offset(env, 0xb06eec, 212);
+                let ids = env.objc.object_ids();
+                let now: std::collections::HashSet<u32> = ids.iter().map(|o| o.to_bits()).collect();
+                let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+                let mut tops: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+                if let Some(old) = seen.as_ref() {
+                    for &o in ids.iter().filter(|o| !old.contains(&o.to_bits())) {
+                        let isa = crate::objc::ObjC::read_isa(o, &env.mem);
+                        if env.objc.try_get_class_name(isa).is_none() || !env.objc.class_is_subclass_of(isa, node_cls) {
+                            continue;
+                        }
+                        let mut top = o;
+                        for _ in 0..64 {
+                            let up = read_id_at(env, top.to_bits() + parent);
+                            if up == nil || !now.contains(&up.to_bits()) {
+                                break;
+                            }
+                            top = up;
+                        }
+                        *tops.entry(top.to_bits()).or_insert(0) += 1;
+                    }
+                }
+                // 多出来的数组/字典里,没有被任何容器装着的那些 = 漏的源头。
+                let mut held: std::collections::HashSet<u32> = std::collections::HashSet::new();
+                let mut fresh: Vec<(id, String, u32)> = Vec::new();
+                if let Some(old) = seen.as_ref() {
+                    let (count, at, keys, value) = (sel(env, "count"), sel(env, "objectAtIndex:"), sel(env, "allKeys"), sel(env, "objectForKey:"));
+                    for &o in ids.iter() {
+                        let isa = crate::objc::ObjC::read_isa(o, &env.mem);
+                        let class = env.objc.try_get_class_name(isa).unwrap_or("").to_string();
+                        let dict = match class.as_str() {
+                            "_touchHLE_NSArray" | "_touchHLE_NSMutableArray" => false,
+                            "_touchHLE_NSDictionary" | "_touchHLE_NSMutableDictionary" => true,
+                            _ => continue,
+                        };
+                        let list: id = if dict { msg_send(env, (o, keys)) } else { o };
+                        let n: u32 = msg_send(env, (list, count));
+                        for i in 0..n {
+                            let k: id = msg_send(env, (list, at, i));
+                            held.insert(k.to_bits());
+                            if dict {
+                                let v: id = msg_send(env, (o, value, k));
+                                held.insert(v.to_bits());
+                            }
+                        }
+                        if !old.contains(&o.to_bits()) {
+                            fresh.push((o, class, n));
+                        }
+                    }
+                }
+                fresh.retain(|(o, _, _)| !held.contains(&o.to_bits()));
+                fresh.sort_by_key(|&(_, _, n)| std::cmp::Reverse(n));
+                let mut boxes = format!(" ‖ 无人持有的新容器 {} 个:", fresh.len());
+                for (o, class, n) in fresh.iter().take(12) {
+                    let rc = env.objc.get_refcount(*o);
+                    let s = sel(env, "description");
+                    let d: id = msg_send(env, (*o, s));
+                    let d = crate::frameworks::foundation::ns_string::to_rust_string(env, d).replace('\n', " ");
+                    boxes.push_str(&format!(" [{}(引用{}) {}项 {}]", class, rc, n, d.chars().take(150).collect::<String>()));
+                }
+                *seen = Some(now);
+                let mut kinds: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
+                for (top, n) in tops {
+                    let top: id = Ptr::from_bits(top);
+                    let isa = crate::objc::ObjC::read_isa(top, &env.mem);
+                    let name = env.objc.try_get_class_name(isa).unwrap_or("?").to_string();
+                    let rc = env.objc.get_refcount(top);
+                    let e = kinds.entry(format!("{}(引用{})", name, rc)).or_insert((0, 0));
+                    e.0 += 1;
+                    e.1 += n;
+                }
+                let mut kinds: Vec<_> = kinds.into_iter().collect();
+                kinds.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+                let mut out = String::from("新增节点的顶层:");
+                for (k, (tops, nodes)) in kinds.iter().take(24) {
+                    out.push_str(&format!(" {}×{} 共{}个节点;", k, tops, nodes));
+                }
+                out.push_str(&boxes);
                 Ok(out)
             }
             // [2026-12-13 第十九轮补查] 摆放器状态(判断物件落在哪一格、抓取偏移有没有复位;编辑菜单的坐标在自动挪位后不可靠)。

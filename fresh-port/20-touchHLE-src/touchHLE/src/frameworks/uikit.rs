@@ -291,11 +291,15 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
                     );
                 }
             }
-            crate::mole_diag::Inject::Suspend(secs) => {
+            crate::mole_diag::Inject::Suspend(secs, canvas) => {
                 // [补完 2026-09-15] 无头验证切后台:走与 Android `Event::AppWillResignActive` 完全相同的
                 // 失活→挂起→激活 路径(ui_application::suspend_app),只是挂起的结束条件换成计时到点
                 // (桌面上没有 SDL 前后台事件)。这里与上面分发触摸同在 run loop 顶部,可以安全发 msg_send。
                 log!("[生命周期] 收到注入命令 suspend {}s", secs);
+                if let Some((w, h)) = canvas {
+                    // 尺寸事件留在队列里,由挂起循环收走,与真机后台开合时一样。
+                    env.on_parent_stack_in_coroutine(move |window, _| window.resize_test_canvas(w, h));
+                }
                 ui_application::suspend_app(
                     env,
                     crate::window::SuspendEnd::Timer(std::time::Duration::from_secs_f32(secs)),

@@ -26,14 +26,23 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 // [扫描修 2026-09-15] AtomicU32 只剩桌面帧转储计数器在用,iOS 上不导入,免得出现未使用告警。
 #[cfg(not(target_os = "ios"))]
 use std::sync::atomic::AtomicU32;
 use std::sync::{Mutex, OnceLock};
 
-const DIAG_PATH: &str = "/tmp/mole_diag.log";
+const DIAG_NAME: &str = "mole_diag.log";
+
+/// [2026-12-24 第二十轮] 诊断日志、截帧、旧命令文件所在的目录:默认 /tmp;设了 `MOLE_DIAG_DIR` 就用它,
+/// 这样能同时跑两局测试而互不抢命令、互不覆盖截图。每进程只查一次环境变量。
+fn diag_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        std::env::var_os("MOLE_DIAG_DIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+    })
+}
 
 /// Truncate the log exactly once per process, the first time anything is logged.
 static TRUNCATED: AtomicBool = AtomicBool::new(false);
@@ -88,12 +97,12 @@ fn dev_input_enabled() -> bool {
 
 fn ensure_fresh() {
     if !TRUNCATED.swap(true, Ordering::SeqCst) {
-        let _ = std::fs::write(DIAG_PATH, b"=== mole_diag (fresh run) ===\n");
+        let _ = std::fs::write(diag_dir().join(DIAG_NAME), b"=== mole_diag (fresh run) ===\n");
     }
 }
 
 fn append(line: &str) {
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(DIAG_PATH) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(diag_dir().join(DIAG_NAME)) {
         let _ = writeln!(f, "{}", line);
     }
 }
@@ -138,7 +147,7 @@ pub fn log_unique(class: &str, selector: &str) {
 // ===========================================================================
 
 #[cfg(not(target_os = "ios"))]
-const FRAME_PATH: &str = "/tmp/mole_frame.ppm";
+const FRAME_NAME: &str = "mole_frame.ppm";
 
 /// [2026-09-16] A1-04 命令文件名。原来硬编码 `/tmp/mole_input`:Windows、Android、iOS 没有可写的 /tmp,
 /// 这些平台上没法用脚本驱动做回归。现在首选 paths::user_data_base_path() 下的同名文件(桌面是工作目录,
@@ -152,7 +161,6 @@ pub fn take_wheel_cursor_override() -> Option<(f32, f32)> {
 }
 
 const INPUT_NAME: &str = "mole_input";
-const LEGACY_INPUT_PATH: &str = "/tmp/mole_input";
 
 /// [2026-09-16] A1-04 命令文件候选路径,按顺序尝试。只算一次并缓存:user_data_base_path() 在 macOS .app 下
 /// 每次都调 SDL pref_path、在 iOS 下每次都 create_dir_all,而注入轮询每轮 run loop 都会走到这里。
@@ -161,7 +169,7 @@ fn input_paths() -> &'static [PathBuf; 2] {
     PATHS.get_or_init(|| {
         [
             crate::paths::user_data_base_path().join(INPUT_NAME),
-            PathBuf::from(LEGACY_INPUT_PATH),
+            diag_dir().join(INPUT_NAME),
         ]
     })
 }
@@ -229,7 +237,8 @@ pub fn maybe_dump_frame(gles: &mut dyn crate::gles::GLES, viewport: (u32, u32, u
         if n % 30 != 0 {
             return;
         }
-        crate::debug::dump_framebuffer(FRAME_PATH, x, y, w, h, gles);
+        let path = diag_dir().join(FRAME_NAME);
+        crate::debug::dump_framebuffer(&path.to_string_lossy(), x, y, w, h, gles);
     }
 }
 
@@ -251,7 +260,8 @@ pub enum Inject {
     /// [补完 2026-09-15] `suspend <秒数>`:走与安卓切后台完全相同的 失活→挂起→激活 流程
     /// (frameworks/uikit.rs → ui_application::suspend_app),只是挂起的结束条件换成计时到点,
     /// 用来在桌面上无头验证 guest 侧的切后台流程。
-    Suspend(f32),
+    /// [2026-12-24] `suspend <秒数> <宽> <高>`:进后台的同时把测试画布改成这个大小,模拟切后台、锁屏时开合。
+    Suspend(f32, Option<(u32, u32)>),
     /// [2026-09-16] A1-04 文本开发命令(dev / quest / time / give / island / workers / 带页名的 menu,以及认不出的命令):
     /// 整行原样交给 frameworks/uikit.rs,在菜单点击同一上下文里调 mole_dev::run_text_command,
     /// 结果写一行 `[DEVCMD] ok|err`,脚本 grep 这一行判断成败,不再按菜单格子坐标点。
@@ -641,8 +651,12 @@ pub fn next_inject() -> Option<Inject> {
                 .filter(|s| s.is_finite())
                 .unwrap_or(3.0)
                 .clamp(0.0, 3600.0);
-            log_line(&format!("INJECT suspend {}", secs));
-            Some(Inject::Suspend(secs))
+            let canvas = it
+                .next()
+                .and_then(|w| w.parse().ok())
+                .zip(it.next().and_then(|h| h.parse().ok()));
+            log_line(&format!("INJECT suspend {} {:?}", secs, canvas));
+            Some(Inject::Suspend(secs, canvas))
         }
         // [2026-09-16] A1-04 其余整行交给文本命令台(frameworks/uikit.rs → mole_dev::run_text_command)。
         // 认不出的命令也交过去,由它回一行 `[DEVCMD] err`,脚本不用干等到超时;原来这里静默返回 None。
