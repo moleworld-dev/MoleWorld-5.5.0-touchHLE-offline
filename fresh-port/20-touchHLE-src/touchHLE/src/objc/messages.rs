@@ -620,6 +620,9 @@ fn objc_msgSend_inner(
         // [MoleWorld P0-B] 先用借来的 &str(零分配)过粗筛:游戏每帧约 16000 条消息,99% 不命中任何
         // hook,直接 bail——不付出下面两次 to_string 堆分配,也不进 intercept 的长比较链(每条消息省
         // 2 次 malloc/free,显著降分配器压力/抖动)。只有命中白名单的少数消息才 to_string + 进 intercept。
+        if trace_on {
+            crate::mole_dev::hist_count(orig_class, selector);
+        }
         let class_name = env.objc.get_class_name(orig_class);
         let sel_str = selector.as_str(&env.mem);
         if trace_on && crate::mole_dev::trace_filter_matches(class_name, sel_str) {
