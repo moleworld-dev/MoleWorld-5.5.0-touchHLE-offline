@@ -313,6 +313,31 @@ fn recount_dirty_views(env: &mut Environment) {
     state.dirty_layout_count = dirty_count;
 }
 
+/// [2026-12-24 第二十轮] 视图离开屏幕前,收起它或它的子孙正在用的键盘:UIKit 在 removeFromSuperview 里会同步让第一响应者
+/// 交出焦点(头像页的 -[AvatarLayer detech] 在移除输入框之前专门置了标志,就是为了应付这次回调)。以前不收:改名、
+/// 写留言时直接点面板的关闭,屏幕键盘一直开着,第一响应者指着已经释放的输入框,再敲一个字就闪退。
+fn resign_first_responder_in(env: &mut Environment, this: id) {
+    let responder = env.framework_state.uikit.ui_responder.first_responder;
+    let mut view = responder;
+    while view != nil && view != this {
+        view = env.objc.borrow::<UIViewHostObject>(view).superview;
+    }
+    if view == nil {
+        return;
+    }
+    let resigned: bool = msg![env; responder resignFirstResponder];
+    // 委托不同意结束编辑也一样:视图马上就不在屏幕上了。
+    if !resigned && env.framework_state.uikit.ui_responder.first_responder == responder {
+        drop_first_responder(env);
+    }
+}
+
+/// 第一响应者已经(或马上)不存在:清掉焦点并收起屏幕键盘。
+fn drop_first_responder(env: &mut Environment) {
+    env.framework_state.uikit.ui_responder.first_responder = nil;
+    env.on_parent_stack_in_coroutine(|window, _| window.stop_text_input());
+}
+
 /// [扫描修 2026-09-15] F8-2:从 `view` 起沿父视图链收集挂着的手势识别器(不改引用计数)。
 /// 供 ui_gesture_recognizer 在按下阶段找候选识别器。只做宿主侧读取,不发消息。
 pub(super) fn gesture_recognizers_in_chain(env: &Environment, view: id) -> Vec<id> {
@@ -934,6 +959,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())removeFromSuperview {
+    if env.objc.borrow::<UIViewHostObject>(this).superview == nil {
+        return;
+    }
+    resign_first_responder_in(env, this);
     let &mut UIViewHostObject {
         ref mut superview,
         layer: this_layer,
@@ -953,6 +982,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
+    if env.framework_state.uikit.ui_responder.first_responder == this {
+        drop_first_responder(env);
+    }
     let UIViewHostObject {
         layer,
         superview,
