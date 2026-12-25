@@ -8755,6 +8755,10 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
                 | "addChild:z:tag:"
                 | "addSubview:" // [宽屏适配·居中偏移 v2] 挂到 EAGLView 上的 UIKit 子视图随根层右移
         ))
+        // [2026-12-24 第二十轮] 宽屏:拍照相框列表的可见宽(见 photo_list_fit)。
+        || (class == "CCTableView"
+            && matches!(sel, "tableViewWithDataSource:size:" | "reloadData")
+            && ui43_mode())
         // [同步 iOS 2026-09-16] 启动第一屏竖屏 winSize 修正:不论是否开 UI43,只在缓存可能还是竖屏时放行(闩住后一次原子读)。
         || (sel == "winSize" && WINSIZE_STALE.load(O))
         // [2026-09-16] 宽屏宽版底图锚点对齐(不依赖 UI43;is_widescreen() 只读两个 OnceLock)。
@@ -9737,6 +9741,132 @@ fn photo_frame_fit(env: &mut Environment) {
     if cs.width > 1.0 {
         let sx: f32 = msg_send(env, (strip, s.sx));
         let _: () = msg_send(env, (strip, s.set_sx, sx + 2.0 * off / cs.width));
+    }
+    for (i, v) in saved.iter().enumerate() {
+        env.cpu.regs_mut()[i] = *v;
+    }
+}
+
+/// [2026-12-24 第二十轮] 宽屏:拍照相框的抽屉。-[CameraLayer initVipPhotoFrame]@0xaac78 把列表的可见宽写死成 5 格
+/// (1045,从 x=70 起),4:3 时正好铺到屏幕外,第六个相框要往左拖才露出来;宽屏上六个全看得见,第六个却在可见宽以外,
+/// 点了没反应。可见宽改成抽屉两头包角之间的真实宽度(屏宽 − 140),放得下时照原版的写法关掉拖动。抽屉顶边的木纹条是
+/// 4 点宽的图固定放大 300 倍(0xab00e,共 1200),宽屏上两头各缺一截,补到屏宽。两处调用:建表(返回地址 0xab1d2,
+/// r3=可见宽)和装数据(0xab372,r11=CameraLayer,这时抽屉的各块都已挂好)。4:3 不变。
+fn photo_list_fit(env: &mut Environment, lr: u32) {
+    let win_w = UI43_W + 2.0 * ui43_offset_x(env);
+    let view_w = win_w - 140.0;
+    let regs = *env.cpu.regs();
+    if lr == 0xab1d2 {
+        if view_w > f32::from_bits(regs[3]) {
+            env.cpu.regs_mut()[3] = view_w.to_bits();
+        }
+        return;
+    }
+    let table: id = Ptr::from_bits(regs[0]);
+    let layer: id = Ptr::from_bits(regs[11]);
+    if win_w < UI43_W + 1.0 || table == nil || layer == nil || !ui43_is_kind(env, layer, "CameraLayer") {
+        return;
+    }
+    let ivar = |name: &str| -> id {
+        match env.objc.object_lookup_ivar(&env.mem, layer, &name.to_string()) {
+            Some(slot) => env.mem.read(slot.cast()),
+            None => nil,
+        }
+    };
+    let (drawer, frames) = (ivar("frameNode_"), ivar("photoFrameArray_"));
+    if drawer == nil || frames == nil {
+        return;
+    }
+    let s = ui43_sels(env);
+    let children: id = msg_send(env, (drawer, s.children));
+    let n: u32 = msg_send(env, (children, s.count));
+    for i in 0..n {
+        let child: id = msg_send(env, (children, s.oai, i));
+        let cs: CGSize = msg_send(env, (child, s.cs));
+        let sx: f32 = msg_send(env, (child, s.sx));
+        if sx == 300.0 && cs.width > 0.0 && cs.width * sx < win_w {
+            let _: () = msg_send(env, (child, s.set_sx, win_w / cs.width));
+        }
+    }
+    let cell_class = env.objc.get_known_class("PhotoFrameCell", &mut env.mem);
+    let cell_size = env.objc.register_host_selector("cellSize".to_string(), &mut env.mem);
+    let drag = env.objc.register_host_selector("Drag:".to_string(), &mut env.mem);
+    let cell: CGSize = msg_send(env, (cell_class, cell_size));
+    let cells: u32 = msg_send(env, (frames, s.count));
+    if cells as f32 * cell.width <= view_w {
+        let _: () = msg_send(env, (table, drag, false));
+    }
+    env.cpu.regs_mut()[0..4].copy_from_slice(&regs[0..4]);
+}
+
+/// [2026-12-24 第二十轮] 宽屏:拍照界面的相机按钮(快门)放回右上角木牌上。-[CameraLayer init]@0xaa2a8 把木牌贴着 winSize
+/// 右上角摆,按钮的 x 却写死成 885+半宽(0xaa6d4,按 1024 宽算),宽屏下木牌空着、按钮落在画面中间。写绝对值,重复进场无害。
+fn camera_button_align(env: &mut Environment) {
+    let layer: id = Ptr::from_bits(env.cpu.regs()[0]);
+    let off = ui43_offset_x(env);
+    if layer == nil || off < 1.0 {
+        return;
+    }
+    let Some(slot) = env.objc.object_lookup_ivar(&env.mem, layer, &"item1".to_string()) else {
+        return;
+    };
+    let button: id = env.mem.read(slot.cast());
+    if button == nil {
+        return;
+    }
+    let saved = [
+        env.cpu.regs()[0],
+        env.cpu.regs()[1],
+        env.cpu.regs()[2],
+        env.cpu.regs()[3],
+    ];
+    let s = ui43_sels(env);
+    let cs: CGSize = msg_send(env, (button, s.cs));
+    let pos_sel = env.objc.register_host_selector("position".to_string(), &mut env.mem);
+    let set_pos = env.objc.register_host_selector("setPosition:".to_string(), &mut env.mem);
+    let pos: CGPoint = msg_send(env, (button, pos_sel));
+    let x = 885.0 + cs.width / 2.0 + 2.0 * off;
+    let _: () = msg_send(env, (button, set_pos, CGPoint { x, y: pos.y }));
+    for (i, v) in saved.iter().enumerate() {
+        env.cpu.regs_mut()[i] = *v;
+    }
+}
+
+/// [2026-12-24 第二十轮] 拍完照的分享页(SharedInterfaceLayer,布局表 share-iPad.plist):左右两根垂下来的藤蔓 share_1.png
+/// 贴着 4:3 屏幕的两个上角(x=180 / 847,图宽 361),图的外侧本来就是切齐的。整层居中以后它们停在画面中间,露出两道竖直的切口。
+/// 挪回真实屏幕的左右上角。每次进场都写绝对坐标,反复进出、折叠屏换比例都不会越挪越远。
+fn shared_vines_align(env: &mut Environment) {
+    let layer: id = Ptr::from_bits(env.cpu.regs()[0]);
+    if layer == nil {
+        return;
+    }
+    let off = ui43_offset_x(env);
+    let saved = [
+        env.cpu.regs()[0],
+        env.cpu.regs()[1],
+        env.cpu.regs()[2],
+        env.cpu.regs()[3],
+    ];
+    let s = ui43_sels(env);
+    let mut host_sel = |name: &str| env.objc.register_host_selector(name.to_string(), &mut env.mem);
+    let (children_sel, count, at) = (host_sel("children"), host_sel("count"), host_sel("objectAtIndex:"));
+    let (pos_sel, set_pos) = (host_sel("position"), host_sel("setPosition:"));
+    let children: id = msg_send(env, (layer, children_sel));
+    let n: u32 = if children == nil { 0 } else { msg_send(env, (children, count)) };
+    for i in 0..n {
+        let child: id = msg_send(env, (children, at, i));
+        if child == nil || !ui43_is_kind(env, child, "CCSprite") {
+            continue;
+        }
+        let cs: CGSize = msg_send(env, (child, s.cs));
+        if (cs.width - 361.0).abs() > 1.5 || (cs.height - 369.0).abs() > 1.5 {
+            continue;
+        }
+        let pos: CGPoint = msg_send(env, (child, pos_sel));
+        let x = if pos.x < UI43_W / 2.0 { 180.0 - off } else { 847.0 + off };
+        if (pos.x - x).abs() > 0.5 {
+            let _: () = msg_send(env, (child, set_pos, CGPoint { x, y: pos.y }));
+        }
     }
     for (i, v) in saved.iter().enumerate() {
         env.cpu.regs_mut()[i] = *v;
@@ -11396,11 +11526,20 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     // 永远 return false 让真 onEnter 继续跑(只是顺手改了 position)。
     if sel == "onEnter" && ui43_mode() {
         // [2026-10-24 iPhone Duo] 标题页按钮菜单挂在宽版底图下,先把菜单原点拉回屏幕左边(见 main_menu_wide_align)。
-        if class == "MainMenuScene" {
-            main_menu_wide_align(env);
+        match class {
+            "MainMenuScene" => main_menu_wide_align(env),
+            "CameraLayer" => camera_button_align(env),
+            "SharedInterfaceLayer" => shared_vines_align(env),
+            _ => {}
         }
         ui43_center_on_enter(env);
         return false;
+    }
+    if class == "CCTableView" && ui43_mode() {
+        let lr = env.cpu.regs()[14] & !1u32;
+        if (sel == "tableViewWithDataSource:size:" && lr == 0xab1d2) || (sel == "reloadData" && lr == 0xab372) {
+            photo_list_fit(env, lr);
+        }
     }
     // [2026-09-16] 宽屏宽版底图按设计锚点对齐(见 wide_bg_align_on_add_child);不 return,下面的 UI43 臂照常处理。
     if sel == "addChild:z:tag:" && crate::window::is_widescreen() {
