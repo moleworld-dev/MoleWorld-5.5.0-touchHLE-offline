@@ -6,8 +6,10 @@
 //! `CAEAGLLayer`.
 
 use super::ca_layer::CALayerHostObject;
-use crate::frameworks::core_graphics::{CGPoint, CGRect};
-use crate::objc::{id, msg, msg_class, nil, objc_classes, Class, ClassExports};
+use crate::frameworks::core_graphics::cg_affine_transform::CGAffineTransform;
+use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
+use crate::matrix::Matrix;
+use crate::objc::{id, msg, msg_class, nil, objc_classes, Class, ClassExports, ObjC};
 use crate::Environment;
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -46,24 +48,30 @@ pub const CLASSES: ClassExports = objc_classes! {
 /// and present it directly from the app's context. This function is used to
 /// determine when that will happen.
 pub fn find_fullscreen_eagl_layer(env: &mut Environment) -> id {
-    // [MoleWorld] 编辑文本时强制走 composition 路径(返回 nil = 无 fullscreen 快路径),
-    // 否则 UITextField/UILabel 的逐字符更新永远不上屏(快路径只 present 游戏 GL renderbuffer,
-    // recomposite 又在 fullscreen-EAGL 处早退跳过 UIKit overlay)。返回 nil 后 presentRenderbuffer:
-    // 走 slow path 存 presented_pixels 底图,故合成时游戏画面+输入框文字一起显示,不黑屏。
+    find_fullscreen_eagl_layer_and_rotation(env).map_or(nil, |(layer, _)| layer)
+}
+
+/// 同上,另外返回图层连同各级上级累计的旋转。直接上屏时要把它与窗口方向的旋转相乘,否则画面侧倒。
+///
+/// [2026-12-24 第二十轮] 横屏游戏的根视图带 90° 旋转(见 ui_window.rs 的 addSubview:),原来只认不带旋转的层,于是每帧
+/// 都要把整屏读回内存、再整屏传回显卡、来回切两次图形上下文。安卓机上这条慢路把帧率拖到二三十帧,电脑上也占主线程
+/// 忙时的一半。现在 90° 的整数倍旋转也认。
+pub fn find_fullscreen_eagl_layer_and_rotation(env: &mut Environment) -> Option<(id, Matrix<2>)> {
+    // [MoleWorld] 编辑文本时强制走合成路径,否则 UITextField/UILabel 的逐字符更新永远不上屏:直接上屏只呈现游戏自己的
+    // 渲染缓冲,合成器又会因为有全屏层而早退,UIKit 浮层没人画。走慢路时 presentRenderbuffer: 会存 presented_pixels 当底图,
+    // 所以合成时游戏画面和输入框文字一起显示。
     if env.options.force_composition || crate::window::mole_text_input_active() {
-        return nil;
+        return None;
     }
 
     let windows = env.framework_state.uikit.ui_view.ui_window.windows.clone();
     // Assumes the windows in the list are ordered back-to-front.
     // TODO: this may not be correct once we support windowLevel.
-    let Some(top_window) = windows
-        .into_iter()
+    let top_window = windows
+        .iter()
         .rev()
-        .find(|&window| !msg![env; window isHidden])
-    else {
-        return nil;
-    };
+        .copied()
+        .find(|&window| !msg![env; window isHidden])?;
 
     let screen_bounds: CGRect = {
         let screen: id = msg_class![env; UIScreen mainScreen];
@@ -71,9 +79,12 @@ pub fn find_fullscreen_eagl_layer(env: &mut Environment) -> id {
     };
 
     let mut layer: id = msg![env; top_window layer];
+    // 每一层都必须正好盖满上一级。
+    let mut expected: CGSize = screen_bounds.size;
+    let mut rotation = Matrix::<2>::identity();
 
-    // Descend through the hierarchy, looking only at the last layer in each
-    // list of children, since that should be the one on top.
+    // Descend through the hierarchy, looking only at the topmost visible layer
+    // in each list of children, since that should be the one on top.
     // TODO: this is not correct once we support zPosition.
     loop {
         assert!(layer != nil);
@@ -89,38 +100,89 @@ pub fn find_fullscreen_eagl_layer(env: &mut Environment) -> id {
         let near = |a: f32, b: f32| (a - b).abs() < 0.01;
         let bounds = layer_host_obj.bounds;
         let position = layer_host_obj.position;
-        if !(near(bounds.size.width, screen_bounds.size.width)
-            && near(bounds.size.height, screen_bounds.size.height))
+        let turn = quarter_turn(layer_host_obj.affine_transform)?;
+        if turn != Matrix::<2>::identity() && !accept_rotated_layer() {
+            return None;
+        }
+        // 转 90°/270° 的层,宽高与上一级相反。
+        let (width, height) = if turn.columns()[0][0] == 0.0 {
+            (bounds.size.height, bounds.size.width)
+        } else {
+            (bounds.size.width, bounds.size.height)
+        };
+        if !(near(width, expected.width) && near(height, expected.height))
             || !(near(bounds.origin.x, 0.0) && near(bounds.origin.y, 0.0))
             || layer_host_obj.anchor_point != (CGPoint { x: 0.5, y: 0.5 })
-            || !(near(position.x, screen_bounds.size.width / 2.0)
-                && near(position.y, screen_bounds.size.height / 2.0))
+            || !(near(position.x, expected.width / 2.0) && near(position.y, expected.height / 2.0))
             || layer_host_obj.hidden
             || layer_host_obj.opacity != 1.0
-            // TODO: support affine transforms that result in a full-screen
-            //       layer (typical example is 90° rotation).
-            || !layer_host_obj.affine_transform.is_identity()
         {
-            return nil;
+            return None;
         }
+        rotation = turn.multiply(&rotation);
+        expected = bounds.size;
 
-        if let Some(&next) = layer_host_obj.sublayers.last() {
-            layer = next;
-        } else {
-            break;
+        // 隐藏的子层合成器本来就不画,跳过(游戏会把用过的输入框藏起来留在图层树上)。
+        let next = layer_host_obj
+            .sublayers
+            .iter()
+            .rev()
+            .copied()
+            .find(|&sub| !env.objc.borrow::<CALayerHostObject>(sub).hidden);
+        match next {
+            Some(next) => layer = next,
+            None => break,
         }
     }
 
     if !env.objc.borrow::<CALayerHostObject>(layer).opaque {
-        return nil;
+        return None;
     }
 
     let ca_eagl_layer_class: Class = msg_class![env; CAEAGLLayer class];
     if !msg![env; layer isKindOfClass:ca_eagl_layer_class] {
-        return nil;
+        return None;
     }
 
-    layer
+    for window in windows {
+        let window_layer: id = msg![env; window layer];
+        if has_animation(&env.objc, window_layer) {
+            return None;
+        }
+    }
+
+    Some((layer, rotation))
+}
+
+/// 带 90° 旋转的根视图是否也认作能直接上屏的全屏层。`MOLE_FASTPATH=0` 关闭、`=1` 打开。
+fn accept_rotated_layer() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("MOLE_FASTPATH") {
+        Ok(value) => value != "0",
+        Err(_) => cfg!(target_os = "android"),
+    })
+}
+
+/// 变换是 0°/90°/180°/270° 的纯旋转时返回它的旋转矩阵(已取整),否则返回 None。
+fn quarter_turn(transform: CGAffineTransform) -> Option<Matrix<2>> {
+    let CGAffineTransform { a, b, c, d, tx, ty } = transform;
+    let near = |x: f32, y: f32| (x - y).abs() < 0.001;
+    if !near(tx, 0.0) || !near(ty, 0.0) {
+        return None;
+    }
+    [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
+        .into_iter()
+        .find(|&(cos, sin)| near(a, cos) && near(b, sin) && near(c, -sin) && near(d, cos))
+        .map(|(cos, sin)| Matrix::from_columns([[cos, sin], [-sin, cos]]))
+}
+
+/// 图层树里有没有还没播完的动画。动画的开始、结束回调只由合成器派发(见 recomposite_if_necessary 末尾),
+/// 有动画时合成器不能停,否则回调永远不来。访问范围与合成器一致:隐藏的层只看它自己。
+fn has_animation(objc: &ObjC, layer: id) -> bool {
+    let host_obj = objc.borrow::<CALayerHostObject>(layer);
+    !host_obj.animations.is_empty()
+        || !host_obj.anonymous_animations.is_empty()
+        || (!host_obj.hidden && host_obj.sublayers.iter().any(|&sub| has_animation(objc, sub)))
 }
 
 /// For use by `EAGLContext` when presenting to a `CAEAGLLayer`:

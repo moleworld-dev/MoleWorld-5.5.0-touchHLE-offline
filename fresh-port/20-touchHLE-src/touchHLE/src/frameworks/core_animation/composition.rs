@@ -131,6 +131,9 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         .composition
         .recomposite_next = new_recomposite_next;
 
+    // 上一帧是绕过合成器直接上屏的:图层里没有它的像素,先补读回来再合成。
+    crate::frameworks::opengles::refresh_direct_frame(env);
+
     let window_layers: Vec<id> = windows
         .into_iter()
         .map(|window| {
