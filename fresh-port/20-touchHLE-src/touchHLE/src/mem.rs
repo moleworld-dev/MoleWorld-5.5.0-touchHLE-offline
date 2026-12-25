@@ -291,6 +291,13 @@ impl Mem {
         let size = std::mem::size_of::<Bytes>();
 
         let ptr = unsafe { crate::mem::host::allocate_memory(size) }.map_err(|e| {
+            // Windows 一次就要占下 4GB(物理内存加虚拟内存),和 iPhone、iPad 的原因不同。
+            if cfg!(windows) {
+                return format!(
+                    "电脑现在能用的内存不够,游戏启动时要占 4GB(物理内存加虚拟内存)。请先关掉一些程序再试;\
+                     关过虚拟内存的,请改回由系统自动管理,系统盘也要留出几 GB。系统返回:{e}"
+                );
+            }
             format!(
                 "这台设备给每个应用的内存地址空间不够,游戏无法启动(模拟器需要一整块连续的 4GB 地址空间)。\
                  内存 3GB 及以下的 iPhone / iPad(如 iPad 第 7~9 代、iPad Air 3、iPhone XR)目前会遇到这个问题,\
