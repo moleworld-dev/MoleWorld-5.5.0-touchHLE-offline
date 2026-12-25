@@ -78,7 +78,8 @@ cp -R touchHLE_dylibs "$APP/"
 # ---- 3) 游戏打包进 MoleWorld.ipa(.app 根)----
 rm -rf _tf_game && mkdir -p _tf_game/Payload
 cp -R "$GAME_APP" "_tf_game/Payload/MoleWorld.app"
-find "_tf_game/Payload/MoleWorld.app" \( -name "*.decoded.plist" -o -name ".DS_Store" \) -delete || true
+# 本机的游戏目录里可能放着逆向数据库等文件,一起打进去玩家要多下几十兆、多占三百兆
+find "_tf_game/Payload/MoleWorld.app" \( -name "*.decoded.plist" -o -name ".DS_Store" -o -name "*.i64" -o -name "*.bak" -o -name "*.orig" -o -name "hs_err_pid*.log" \) -delete || true
 ( cd _tf_game && zip -r -X -0 -q "$TOUCHHLE_DIR/$APP/MoleWorld.ipa" Payload )
 rm -rf _tf_game
 
@@ -155,6 +156,8 @@ cat > "$APP/Info.plist" <<PLIST
 	<key>LSRequiresIPhoneOS</key>          <true/>
 	<key>MinimumOSVersion</key>            <string>15.0</string>
 	<key>UIRequiresFullScreen</key>        <true/>
+	<!-- 不写这个键,iOS 17 起等于 true:鼠标、触控板的点击不再当手指送来,位置会错 -->
+	<key>UIApplicationSupportsIndirectInputEvents</key> <false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key> <false/>
