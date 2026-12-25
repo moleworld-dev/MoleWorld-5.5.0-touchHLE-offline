@@ -2035,6 +2035,12 @@ class SDLInputConnection extends BaseInputConnection {
 
     @Override
     public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+        // [MoleWorld] 改名框一打开就带着旧名字,输入法手里这份文本却是空的。安卓自带键盘一类在空文本上按退格,走的是这里
+        // 而不是退格键,照原样处理什么也不会发生,旧名字删不掉。手里是空的时候替它按一次退格。
+        if (beforeLength > 0 && getEditable().length() == 0) {
+            nativeGenerateScancodeForUnichar('\b');
+            return true;
+        }
         if (!super.deleteSurroundingText(beforeLength, afterLength)) {
             return false;
         }
