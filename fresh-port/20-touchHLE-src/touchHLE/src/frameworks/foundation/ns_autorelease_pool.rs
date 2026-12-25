@@ -26,6 +26,31 @@ struct NSAutoreleasePoolHostObject {
 }
 impl HostObject for NSAutoreleasePoolHostObject {}
 
+/// Add an object to the current thread's innermost pool. This is the shared
+/// implementation of `+[NSAutoreleasePool addObject:]` and
+/// `-[NSObject autorelease]`.
+pub(super) fn add_to_current_pool(env: &mut Environment, obj: id) {
+    let current_thread = env.current_thread;
+    if let Some(current_pool) = ThreadLocalState::get(env)
+        .pool_stack
+        .as_ref()
+        .and_then(|pool_stack| pool_stack.last().copied())
+    {
+        // [MoleWorld] 池栈里只会有本类的对象(-init 压进去的),直接记进它的宿主对象,
+        // 不用再发一次 -addObject:。
+        env.objc
+            .borrow_mut::<NSAutoreleasePoolHostObject>(current_pool)
+            .objects
+            .push(obj);
+    } else {
+        log_dbg!(
+            "Warning: no active NSAutoreleasePool, leaking {:?}, current thread {}",
+            obj,
+            current_thread
+        );
+    }
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -41,20 +66,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 + (())addObject:(id)obj {
-    let current_thread = env.current_thread;
-    if let Some(current_pool) = ThreadLocalState::get(env)
-        .pool_stack
-        .as_ref()
-        .and_then(|pool_stack| pool_stack.last().copied())
-    {
-        msg![env; current_pool addObject:obj]
-    } else {
-        log_dbg!(
-            "Warning: no active NSAutoreleasePool, leaking {:?}, current thread {}",
-            obj,
-            current_thread
-        );
-    }
+    add_to_current_pool(env, obj);
 }
 
 - (id)init {

@@ -215,7 +215,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 - (id)autorelease {
-    () = msg_class![env; NSAutoreleasePool addObject:this];
+    super::ns_autorelease_pool::add_to_current_pool(env, this);
     this
 }
 

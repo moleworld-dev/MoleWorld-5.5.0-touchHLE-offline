@@ -1730,11 +1730,21 @@ impl Environment {
                     }
                 }
             }
-            // [MoleWorld] 死循环看门狗:进岛卡死时(guest 死循环、drawScene 帧停)在此 dump
-            // PC/回溯。仅 ENABLE_NEWSCENE_ISLAND 开时生效,常态零开销。
-            crate::mole_cheats::watchdog_check(self);
-            self.yield_thread(ThreadBlock::NotBlocked);
+            self.end_time_slice();
         }
+    }
+
+    /// 时间片用完:跑一次看门狗,再把线程让出去。
+    ///
+    /// 单独放进不内联的冷函数:看门狗里有三个线程局部变量,跟着它一起内联进 [Self::run_inner]
+    /// 以后,编译器会把取它们地址的三次调用提到函数入口,每次宿主调客体都要白付一遍。
+    #[cold]
+    #[inline(never)]
+    fn end_time_slice(&mut self) {
+        // [MoleWorld] 死循环看门狗:进岛卡死时(guest 死循环、drawScene 帧停)在此 dump
+        // PC/回溯。仅 ENABLE_NEWSCENE_ISLAND 开时生效,常态零开销。
+        crate::mole_cheats::watchdog_check(self);
+        self.yield_thread(ThreadBlock::NotBlocked);
     }
 
     /// Yield the current thread, suspending execution and handing control back
