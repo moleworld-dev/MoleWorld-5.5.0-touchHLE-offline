@@ -562,17 +562,35 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
 {
     /* 实现它即向 UIKit 表明支持场景生命周期;Info.plist 的 UIApplicationSceneManifest 也声明了同一个代理类。 */
     UISceneConfiguration *config = [[UISceneConfiguration alloc] initWithName:@"SDLSceneConfiguration" sessionRole:connectingSceneSession.role];
-    config.delegateClass = [SDLUIKitSceneDelegate class];
+    /* [MoleWorld 2026-12-24] iOS 26 及以前,投屏或插视频线时系统会给电视另建一个场景。不给它代理、不往上放窗口,系统就照常镜像。 */
+    if ([connectingSceneSession.role isEqualToString:UIWindowSceneSessionRoleApplication]) {
+        config.delegateClass = [SDLUIKitSceneDelegate class];
+    }
     return config;
 }
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions
 {
-    if (![scene isKindOfClass:[UIWindowScene class]]) {
+    if (![scene isKindOfClass:[UIWindowScene class]] || ![session.role isEqualToString:UIWindowSceneSessionRoleApplication]) {
         return;
     }
     UIWindowScene *windowScene = (UIWindowScene *)scene;
     windowScene.delegate = self;
+
+    /* [MoleWorld 2026-12-24] 主函数一个进程只能进一次:这里原来每来一个场景就再跑一遍,第二遍建窗必然失败,游戏闪退
+     * (上游 SDL #16465)。系统为省内存收回过场景、玩家又回来时,把原来的窗口挂到新场景上就行。 */
+    static BOOL mainStarted = NO;
+    if (mainStarted) {
+        SDL_VideoDevice *device = SDL_GetVideoDevice();
+        for (SDL_Window *window = device ? device->windows : NULL; window; window = window->next) {
+            SDL_WindowData *data = (__bridge SDL_WindowData *)window->driverdata;
+            data.uiwindow.windowScene = windowScene;
+            data.uiwindow.frame = windowScene.coordinateSpace.bounds;
+            [data.uiwindow makeKeyAndVisible];
+        }
+        return;
+    }
+    mainStarted = YES;
 
     NSBundle *bundle = [NSBundle mainBundle];
 

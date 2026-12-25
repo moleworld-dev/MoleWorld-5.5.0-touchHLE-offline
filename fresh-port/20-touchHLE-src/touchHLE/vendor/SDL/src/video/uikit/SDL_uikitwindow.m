@@ -158,12 +158,15 @@ SetupWindowData(_THIS, SDL_Window *window, UIWindow *uiwindow, SDL_bool created)
     return 0;
 }
 
-/* [MoleWorld 2026-10-23] 按优先级挑一个 UIWindowScene:前台活跃 → 前台非活跃 → 任意一个(移植自 SDL3 GetActiveWindowScene)。 */
+/* [MoleWorld 2026-10-23] 按优先级挑一个 UIWindowScene:前台活跃 → 前台非活跃 → 任意一个(移植自 SDL3 GetActiveWindowScene)。
+ * [2026-12-24] 只看手机、平板自己的场景:投着屏时系统给电视另建的场景也在里面,挑中它窗口就跑到电视上去了。 */
 API_AVAILABLE(ios(13.0), tvos(13.0))
 UIWindowScene *
 UIKit_GetActiveWindowScene(void)
 {
-    NSSet<UIScene *> *connectedScenes = [UIApplication sharedApplication].connectedScenes;
+    NSSet<UIScene *> *connectedScenes = [[UIApplication sharedApplication].connectedScenes objectsPassingTest:^BOOL(UIScene *scene, BOOL *stop) {
+        return [scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication];
+    }];
     for (UIScene *scene in connectedScenes) {
         if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
             return (UIWindowScene *)scene;
