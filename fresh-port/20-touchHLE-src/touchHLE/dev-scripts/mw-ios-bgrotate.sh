@@ -16,8 +16,9 @@ away() { xcrun simctl launch "$U" com.apple.Preferences >/dev/null; sleep "${1:-
 turn() { xcrun devicectl device orientation set --device "$U" "$1" >/dev/null; sleep 3; }
 shot() {
   sleep "${2:-5}"; xcrun simctl io "$U" screenshot "$OUT/$1.png" >/dev/null 2>&1 && return
-  xcrun simctl io "$U" screenshot --display=internal "$OUT/$1.png" >/dev/null 2>&1   # 折叠屏有两块屏,要指明才截得到(会挑亮着的那块)
+  xcrun simctl io "$U" screenshot --display="$(lit)" "$OUT/$1.png" >/dev/null 2>&1   # 折叠屏有两块屏,要指明才截得到
 }
+lit() { xcrun devicectl device info displays --device "$U" 2>/dev/null | awk '/^▿/ {id = $2 + 0} /backlight is on/ && id {print id; exit}'; }   # 亮着的那块屏的编号
 
 xcrun simctl terminate "$U" "$BID" 2>/dev/null
 turn landscapeLeft;  go; shot 01_横屏启动 25
