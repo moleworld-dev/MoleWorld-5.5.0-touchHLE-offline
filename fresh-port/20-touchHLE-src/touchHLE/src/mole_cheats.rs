@@ -8887,6 +8887,11 @@ fn ui43_stretch_child(env: &mut Environment, ch: id, off: f32, real_w: f32, s: &
     }
     let cs: CGSize = msg_send(env, (ch, s.cs));
     let sx: f32 = msg_send(env, (ch, s.sx));
+    // [2026-12-25 第二十轮] 「拉姆家园」表格框的上边线是 7 点宽的小图横向放大 136 倍(-[ExchangeCenterLayer init]@0x375f14),
+    // 左右边框和圆角都留在设计区里。它不是通栏底图,拉到整屏会从屏幕这头画到那头,还盖掉左上圆角。
+    if cs.width == 7.0 && sx == 136.0 {
+        return;
+    }
     let kids: id = msg_send(env, (ch, s.children));
     let nkids: crate::mem::GuestUSize = if kids == nil {
         0
@@ -8895,7 +8900,13 @@ fn ui43_stretch_child(env: &mut Environment, ch: id, off: f32, real_w: f32, s: &
     };
     // [2026-12-24 第二十轮] 小游戏的暂停遮罩(-[MiniBase init]@0xf231c)、收礼弹框的遮罩是 1×1 的图放大成 1024×768,
     // 以前被“宽度大于 1”挡掉,宽屏上一暂停只暗中间 1024,两侧亮着。
-    if !(cs.width * sx >= 900.0 && cs.width >= 1.0 && nkids == 0) {
+    let full_width = cs.width * sx >= 900.0 && cs.width >= 1.0;
+    // [2026-12-25 第二十轮] 第一次进占卜屋的介绍板:全屏暗幕上挂着说明图,不是叶子节点;只把色块扩到整屏,子节点不动。
+    if full_width && nkids != 0 && ui43_is_kind(env, ch, "DivineIntroduceLayer") {
+        ui43_extend_color_quad(env, ch, off, real_w, s);
+        return;
+    }
+    if !(full_width && nkids == 0) {
         return;
     }
     let pos: CGPoint = msg_send(env, (ch, s.pos));
