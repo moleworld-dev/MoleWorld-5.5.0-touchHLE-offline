@@ -1015,7 +1015,8 @@ pub fn handle_backspace(env: &mut Environment, text_field: id) {
         // TODO: refactor this to proper update() method
         store_text(env, text_field, new_text);
         () = msg![env; text_field setNeedsDisplay];
-        release(env, new_text);
+        // substringToIndex: 返回的是自动释放对象,这里不能再放。多放一次,同一批里连删几个字(输入法一次清空拼音)之后
+        // 池子排空时,输入框里正用着的那串字就没了:再按回车、关面板会闪退,接着打字则前面的字全部消失。
     }
     release(env, curr_text);
 }
