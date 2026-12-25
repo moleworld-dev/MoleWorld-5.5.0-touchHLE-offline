@@ -191,8 +191,8 @@ struct CachedMessage {
     initialized: bool,
     /// `-[AnimPlayer render]`:画面没变时不重画,见 [crate::mole_anim]。
     anim_render: bool,
-    /// iOS 线独有,见 [FrameHook]。
-    frame_hook: FrameHook,
+    /// `drawScene`:iOS 线独有,见 [on_draw_scene]。
+    draws_frame: bool,
 }
 impl CachedMessage {
     fn by_ref(&self) -> Self {
@@ -203,60 +203,14 @@ impl CachedMessage {
     }
 }
 
-/// [iOS 线独有] 每帧记账与动画重建调度要经过的三个入口。原来每条消息都先拿选择子去一张二十多项的表里二分,
-/// 现在在记派发缓存时按名字认一次,结论跟方法实现存在一起,其余消息不花时间。
-#[derive(Clone, Copy, PartialEq)]
-enum FrameHook {
-    None,
-    /// `-[CCDirector drawScene]`:每帧一次。
-    DrawScene,
-    /// `-[AnimPlayer render]`:重建节流与每帧名额,见 [crate::mole_cheats::anim_render_should_skip]。
-    AnimRender,
-    /// `-[AnimPlayer initAnimPlayer:…]`:这个地址上的重建快照属于已释放的旧对象(分配器同尺寸后进先出复用),
-    /// 不清掉的话新对象第一帧会被当成「状态没变」跳过,见 [crate::mole_cheats::anim_render_forget]。
-    /// 全二进制只有 -[AnimInstance initWithAsprite:…] 里 0x20e598 / 0x20e706 两处调用。
-    AnimInit,
-}
-impl FrameHook {
-    fn of(class: &str, sel: &str, is_super: bool) -> FrameHook {
-        match sel {
-            "drawScene" => FrameHook::DrawScene,
-            "render" if class == "AnimPlayer" && !is_super => FrameHook::AnimRender,
-            "initAnimPlayer:batchNode:parent:posX:posY:" => FrameHook::AnimInit,
-            _ => FrameHook::None,
-        }
+/// [iOS 线独有] `-[CCDirector drawScene]` 派发前调用,每帧一次。在记派发缓存时按名字认一次,其余消息不花时间。
+fn on_draw_scene(env: &mut Environment) {
+    if cfg!(any(target_os = "ios", feature = "cpu_interpreter")) {
+        // 内部每分钟打一行 [PERF] 汇总。
+        crate::mole_perf::tick(env.objc.object_count());
     }
-
-    /// 派发前执行;返回 true 表示这条消息不用再派发(返回值按 0 处理)。
-    /// 动画节流和 [PERF] 汇总只在没有即时编译的构建(iOS / 解释器)上生效,桌面默认行为不受影响。
-    fn run(self, env: &mut Environment, receiver: id) -> bool {
-        let no_jit = cfg!(any(target_os = "ios", feature = "cpu_interpreter"));
-        match self {
-            FrameHook::None => {}
-            FrameHook::DrawScene => {
-                if no_jit {
-                    // 内部每分钟打一行 [PERF] 汇总。
-                    crate::mole_perf::tick(env.objc.object_count());
-                }
-                // 早于本帧的 updateTick→render 遍历。
-                crate::mole_cheats::anim_render_reset_frame_budget();
-                // 每帧推进看门狗帧计数(证明游戏还在出帧),不依赖黄金岛。
-                crate::mole_cheats::watchdog_frame();
-            }
-            FrameHook::AnimRender => {
-                if no_jit && crate::mole_cheats::anim_render_should_skip(env, receiver) {
-                    env.cpu.regs_mut()[0] = 0;
-                    return true;
-                }
-            }
-            FrameHook::AnimInit => {
-                if no_jit {
-                    crate::mole_cheats::anim_render_forget(receiver);
-                }
-            }
-        }
-        false
-    }
+    // 每帧推进看门狗帧计数(证明游戏还在出帧),不依赖黄金岛。
+    crate::mole_cheats::watchdog_frame();
 }
 
 impl MessageCache {
@@ -272,7 +226,7 @@ impl MessageCache {
     }
 }
 
-/// 把一次派发的结论记进 [MessageCache]。
+/// 把一次派发的结论记进 [MessageCache];返回这条消息是不是 `drawScene`。
 fn remember_message(
     env: &mut Environment,
     receiver: id,
@@ -280,7 +234,7 @@ fn remember_message(
     selector: SEL,
     is_super: bool,
     imp: &IMP,
-) -> FrameHook {
+) -> bool {
     let class_name = env.objc.get_class_name(orig_class);
     let sel_str = selector.as_str(&env.mem);
     let never_hooked = !crate::mole_cheats::intercept_ever_wants(class_name, sel_str)
@@ -299,7 +253,7 @@ fn remember_message(
         }
     };
     let anim_render = !is_super && class_name == "AnimPlayer" && sel_str == "render";
-    let frame_hook = FrameHook::of(class_name, sel_str, is_super);
+    let draws_frame = sel_str == "drawScene";
     env.objc.message_cache.0.insert(
         MessageCache::key(orig_class, selector, is_super),
         CachedMessage {
@@ -307,10 +261,10 @@ fn remember_message(
             never_hooked,
             initialized,
             anim_render,
-            frame_hook,
+            draws_frame,
         },
     );
-    frame_hook
+    draws_frame
 }
 
 /// 自检(MOLE_MSGCACHE_CHECK=1):每次用缓存时照完整流程再算一遍,对不上就写日志。
@@ -1274,8 +1228,8 @@ fn objc_msgSend_inner(
         if message_cache_check() {
             check_cached_message(env, orig_class, selector, super2.is_some(), &cached);
         }
-        if cached.frame_hook != FrameHook::None && cached.frame_hook.run(env, receiver) {
-            return;
+        if cached.draws_frame {
+            on_draw_scene(env);
         }
         let call = |env: &mut Environment| {
             call_imp(
@@ -1373,10 +1327,8 @@ fn objc_msgSend_inner(
             if let Some(imp) = methods.get(&selector) {
                 log_dbg!("Found method on: {}", name);
                 let imp = imp.by_ref();
-                let frame_hook =
-                    remember_message(env, receiver, orig_class, selector, super2.is_some(), &imp);
-                if frame_hook.run(env, receiver) {
-                    return;
+                if remember_message(env, receiver, orig_class, selector, super2.is_some(), &imp) {
+                    on_draw_scene(env);
                 }
                 call_imp(
                     env,
