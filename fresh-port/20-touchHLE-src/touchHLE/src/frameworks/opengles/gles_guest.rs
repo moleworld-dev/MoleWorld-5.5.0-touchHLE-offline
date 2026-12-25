@@ -21,9 +21,11 @@ use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::opengles::eagl::EAGLContextHostObject;
 use crate::gles::{gles11_raw as gles11, GLES}; // constants only
 use crate::mem::{ConstPtr, ConstVoidPtr, GuestISize, GuestUSize, Mem, MutPtr, MutVoidPtr, Ptr};
-use crate::objc::nil;
+use crate::objc::{id, nil, ObjC};
+use crate::window::Window;
 use crate::Environment;
 
+use std::cell::Cell;
 use std::slice::from_raw_parts;
 
 // These types are the same size in guest code (32-bit) and host code (64-bit).
@@ -57,6 +59,60 @@ const SUPPORTED_COMPRESSED_TEXTURE_FORMATS: &[GLenum] = &[
     gles11::PALETTE8_RGBA8_OES,
 ];
 
+/// [2026-12-24 省电] 客体图形状态的影子。画一个精灵要设三次顶点指针、画一次:原来每次设指针都要问驱动「现在绑着哪个缓冲」,
+/// 每次画都要问「雾开着没有」,一个精灵多出四次查询,村里每帧一千多次绘制就是几千次。这几样只有客体自己的
+/// glBindBuffer、glDeleteBuffers、glEnable、glDisable 会改(宿主上屏时动过的都会原样改回去),在那里记一份就够了。
+///
+/// 按图形上下文记:换了上下文(别的线程在用另一个)就当作不知道,下次用到时问一次驱动。
+#[derive(Clone, Copy)]
+struct Shadow {
+    /// `EAGLContext*`
+    context: id,
+    array_buffer: Option<GLuint>,
+    element_array_buffer: Option<GLuint>,
+    fog: Option<bool>,
+}
+impl Shadow {
+    const fn unknown(context: id) -> Self {
+        Shadow {
+            context,
+            array_buffer: None,
+            element_array_buffer: None,
+            fog: None,
+        }
+    }
+}
+thread_local! {
+    static SHADOW: Cell<Shadow> = const { Cell::new(Shadow::unknown(nil)) };
+}
+fn update_shadow(f: impl FnOnce(&mut Shadow)) {
+    SHADOW.with(|cell| {
+        let mut shadow = cell.get();
+        f(&mut shadow);
+        cell.set(shadow);
+    });
+}
+/// 由 `+[EAGLContext setCurrentContext:]` 调用:影子作废。(释放后新建的上下文可能正好落在同一个地址上,只比地址分不出来。)
+pub(super) fn on_guest_context_switch() {
+    SHADOW.with(|cell| cell.set(Shadow::unknown(nil)));
+}
+
+/// 把客体的 `context` 设为当前图形上下文。
+fn make_current<'env>(
+    context: id,
+    objc: &'env mut ObjC,
+    window: &'env mut Window,
+) -> Box<dyn GLES + 'env> {
+    if SHADOW.with(|cell| cell.get()).context != context {
+        SHADOW.with(|cell| cell.set(Shadow::unknown(context)));
+    }
+    objc.borrow_mut::<EAGLContextHostObject>(context)
+        .gles_ctx
+        .as_deref_mut()
+        .unwrap()
+        .make_current(window)
+}
+
 /// Sync the current context and performs a function `f` within it.
 ///
 /// In case of missing EAGL context for a current thread,
@@ -65,26 +121,24 @@ fn with_ctx_and_mem<T, U: Default>(env: &mut Environment, f: T) -> U
 where
     T: FnOnce(&mut dyn GLES, &mut Mem) -> U,
 {
-    if env
+    let Some(context) = *env
         .framework_state
         .opengles
         .current_ctx_for_thread(env.current_thread)
-        .is_none()
-    {
+    else {
         log!(
             "Warning: No EAGLContext for thread {}! Ignoring OpenGL ES call, returning default value.",
             env.current_thread
         );
         return U::default();
-    }
+    };
 
-    let mut gles = super::sync_context(
-        &mut env.framework_state.opengles,
+    let mut gles = make_current(
+        context,
         &mut env.objc,
         env.window
             .as_mut()
             .expect("OpenGL ES is not supported in headless mode"),
-        env.current_thread,
     );
 
     //panic_on_gl_errors(&mut *gles);
@@ -103,13 +157,17 @@ fn with_ctx_and_mem_no_skip<T, U>(env: &mut Environment, f: T) -> U
 where
     T: FnOnce(&mut dyn GLES, &mut Mem) -> U,
 {
-    let mut gles = super::sync_context(
-        &mut env.framework_state.opengles,
+    let context = env
+        .framework_state
+        .opengles
+        .current_ctx_for_thread(env.current_thread)
+        .unwrap();
+    let mut gles = make_current(
+        context,
         &mut env.objc,
         env.window
             .as_mut()
             .expect("OpenGL ES is not supported in headless mode"),
-        env.current_thread,
     );
 
     //panic_on_gl_errors(&mut **gles);
@@ -156,6 +214,9 @@ fn glGetError(env: &mut Environment) -> GLenum {
 fn glEnable(env: &mut Environment, cap: GLenum) {
     with_ctx_and_mem(env, |gles, _mem| {
         unsafe { gles.Enable(cap) };
+        if cap == gles11::FOG {
+            update_shadow(|shadow| shadow.fog = Some(true));
+        }
     });
 }
 fn glIsEnabled(env: &mut Environment, cap: GLenum) -> GLboolean {
@@ -164,6 +225,9 @@ fn glIsEnabled(env: &mut Environment, cap: GLenum) -> GLboolean {
 fn glDisable(env: &mut Environment, cap: GLenum) {
     with_ctx_and_mem(env, |gles, _mem| {
         unsafe { gles.Disable(cap) };
+        if cap == gles11::FOG {
+            update_shadow(|shadow| shadow.fog = Some(false));
+        }
     });
 }
 fn glClientActiveTexture(env: &mut Environment, texture: GLenum) {
@@ -544,11 +608,23 @@ fn glDeleteBuffers(env: &mut Environment, n: GLsizei, buffers: ConstPtr<GLuint>)
     with_ctx_and_mem(env, |gles, mem| {
         let n_usize: GuestUSize = n.try_into().unwrap();
         let buffers = mem.ptr_at(buffers, n_usize);
-        unsafe { gles.DeleteBuffers(n, buffers) }
+        unsafe { gles.DeleteBuffers(n, buffers) };
+        // 删掉正绑着的缓冲,绑定会变回 0;这种调用很少,下次问一次驱动就行。
+        update_shadow(|shadow| {
+            shadow.array_buffer = None;
+            shadow.element_array_buffer = None;
+        });
     })
 }
 fn glBindBuffer(env: &mut Environment, target: GLenum, buffer: GLuint) {
-    with_ctx_and_mem(env, |gles, _mem| unsafe { gles.BindBuffer(target, buffer) })
+    with_ctx_and_mem(env, |gles, _mem| {
+        unsafe { gles.BindBuffer(target, buffer) };
+        update_shadow(|shadow| match target {
+            ARRAY_BUFFER => shadow.array_buffer = Some(buffer),
+            ELEMENT_ARRAY_BUFFER => shadow.element_array_buffer = Some(buffer),
+            _ => (),
+        });
+    })
 }
 fn glBufferData(
     env: &mut Environment,
@@ -611,6 +687,28 @@ fn glNormal3x(env: &mut Environment, nx: GLfixed, ny: GLfixed, nz: GLfixed) {
 
 // Pointers
 
+/// 当前绑着的 `ARRAY_BUFFER` 或 `ELEMENT_ARRAY_BUFFER`,优先用影子里记的。
+unsafe fn bound_buffer(gles: &mut dyn GLES, which_binding: GLenum) -> GLuint {
+    let shadow = SHADOW.with(|cell| cell.get());
+    let known = match which_binding {
+        gles11::ARRAY_BUFFER_BINDING => shadow.array_buffer,
+        ELEMENT_ARRAY_BUFFER_BINDING => shadow.element_array_buffer,
+        _ => None,
+    };
+    if let Some(buffer) = known {
+        return buffer;
+    }
+    let mut buffer: GLint = 0;
+    gles.GetIntegerv(which_binding, &mut buffer);
+    let buffer = buffer as GLuint;
+    update_shadow(|shadow| match which_binding {
+        gles11::ARRAY_BUFFER_BINDING => shadow.array_buffer = Some(buffer),
+        ELEMENT_ARRAY_BUFFER_BINDING => shadow.element_array_buffer = Some(buffer),
+        _ => (),
+    });
+    buffer
+}
+
 /// Helper for implementing OpenGL pointer setting functions.
 ///
 /// One of the ugliest things in OpenGL is that, depending on dynamic state
@@ -624,9 +722,7 @@ unsafe fn translate_pointer_or_offset_to_host(
     pointer_or_offset: ConstVoidPtr,
     which_binding: GLenum,
 ) -> *const GLvoid {
-    let mut buffer_binding = 0;
-    gles.GetIntegerv(which_binding, &mut buffer_binding);
-    if buffer_binding != 0 {
+    if bound_buffer(gles, which_binding) != 0 {
         let offset = pointer_or_offset.to_bits();
         offset as usize as *const _
     } else if pointer_or_offset.is_null() {
@@ -1449,9 +1545,16 @@ fn glUnmapBufferOES(env: &mut Environment, target: GLenum) -> GLboolean {
 /// It prevents divisions by zero in levels where fog is used and both
 /// values are set to 10000.
 unsafe fn clamp_fog_state_values(gles: &mut dyn GLES) -> Option<(f32, f32)> {
-    let mut fogEnabled: GLboolean = 0;
-    gles.GetBooleanv(gles11::FOG, &mut fogEnabled);
-    if fogEnabled != 0 {
+    let fog_enabled = match SHADOW.with(|cell| cell.get()).fog {
+        Some(known) => known,
+        None => {
+            let mut enabled: GLboolean = 0;
+            gles.GetBooleanv(gles11::FOG, &mut enabled);
+            update_shadow(|shadow| shadow.fog = Some(enabled != 0));
+            enabled != 0
+        }
+    };
+    if fog_enabled {
         let mut fogStart: GLfloat = 0.0;
         let mut fogEnd: GLfloat = 0.0;
         gles.GetFloatv(gles11::FOG_START, &mut fogStart);
