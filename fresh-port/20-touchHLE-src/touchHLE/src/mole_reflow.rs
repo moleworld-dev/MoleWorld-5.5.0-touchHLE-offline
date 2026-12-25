@@ -314,10 +314,16 @@ fn watch_enter(env: &mut Environment, since: Instant) {
     }
     let d = director(env);
     let paused: ConstPtr<u8> = Ptr::from_bits(d.to_bits() + ivar_offset(env, 0xb06d18, 48));
-    if env.mem.read(paused) != 0 || waited < Duration::from_secs(8) {
+    // nextScene_ 非空 = 村庄已经装好,只差下一帧换场景(装载刚好拖过 8 秒,或装载时锁屏、切走又回来)。这时再调 startGame 会走到
+    // 0x192c8 的 popScene,把唯一的场景弹掉,画面从此定死。
+    let next = read_id_at(env, d.to_bits() + ivar_offset(env, 0xb06cf0, 60));
+    if next != nil || env.mem.read(paused) != 0 || waited < Duration::from_secs(8) {
         return;
     }
     log!("[重排] 加载层 8 秒没有进村,直接补调进村");
+    // 加载层自己的 update: 可能还没跑过(刚打开就切了后台),先停掉,免得它随后再进一次村。
+    let loading = singleton(env, "LoadingLayer", "sharedInstance");
+    send(env, loading, "unscheduleAllSelectors");
     STAGE.with(|c| c.set(None));
     let sm = singleton(env, "SceneMannager", "sharedManager");
     let s = sel(env, "setCurSceneId:");
