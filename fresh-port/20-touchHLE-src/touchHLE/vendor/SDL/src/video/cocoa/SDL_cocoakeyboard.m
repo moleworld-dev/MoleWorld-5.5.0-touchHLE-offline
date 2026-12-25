@@ -402,7 +402,11 @@ Cocoa_HandleKeyEvent(_THIS, NSEvent *event)
             UpdateKeymap(data, SDL_TRUE);
         }
 
-        SDL_SendKeyboardKey(SDL_PRESSED, code);
+        /* [MoleWorld] 输入法正在组字时按键归输入法:退格删的是拼音、回车是把拼音上屏,不再当普通按键发给游戏,
+         * 否则改拼音时会把前面已经打好的字一起删掉,按回车会直接收起输入框。Windows、Linux 本来就是这样。 */
+        if (![data.fieldEdit hasMarkedText]) {
+            SDL_SendKeyboardKey(SDL_PRESSED, code);
+        }
 #ifdef DEBUG_SCANCODES
         if (code == SDL_SCANCODE_UNKNOWN) {
             SDL_Log("The key you just pressed is not recognized by SDL. To help get this fixed, report this to the SDL forums/mailing list <https://discourse.libsdl.org/> or to Christian Walther <cwalther@gmx.ch>. Mac virtual key code is %d.\n", scancode);

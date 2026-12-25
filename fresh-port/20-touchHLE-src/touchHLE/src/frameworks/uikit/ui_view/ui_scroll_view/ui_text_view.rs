@@ -387,7 +387,14 @@ pub fn handle_backspace(env: &mut Environment, text_view: id) {
     if len == 0 {
         return;
     }
-    let new_text: id = msg![env; curr substringToIndex:(len - 1)];
+    // 表情这类字占两个码元,一次退格整个删掉(同 ui_text_field.rs)。
+    let last: u16 = msg![env; curr characterAtIndex:(len - 1)];
+    let count: NSUInteger = if len > 1 && (0xDC00..0xE000).contains(&last) {
+        2
+    } else {
+        1
+    };
+    let new_text: id = msg![env; curr substringToIndex:(len - count)];
     // substringToIndex: 返回的是自动释放对象,这里不能再放(见 ui_text_field.rs 的 handle_backspace)。
     () = msg![env; text_view setText:new_text];
 }
