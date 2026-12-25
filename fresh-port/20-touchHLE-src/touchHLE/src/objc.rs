@@ -90,6 +90,10 @@ pub struct ObjC {
     /// Type information isn't part of the `objc_msgSend` ABI, so an alternative
     /// channel is needed.
     message_type_info: Option<(std::any::TypeId, &'static str)>,
+
+    /// Objects whose `dealloc` is currently running, and whether their memory
+    /// should be freed once it returns. See [ObjC::begin_dealloc].
+    deallocating: Vec<(id, bool)>,
 }
 
 impl ObjC {
@@ -101,6 +105,7 @@ impl ObjC {
             sync_mutexes: FxHashMap::default(),
             initializer_threads: FxHashMap::default(),
             message_type_info: None,
+            deallocating: Vec::new(),
         }
     }
 
