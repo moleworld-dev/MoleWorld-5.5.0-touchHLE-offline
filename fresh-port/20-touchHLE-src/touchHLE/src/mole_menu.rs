@@ -1793,6 +1793,13 @@ fn mini_game(env: &mut Environment, id_: i32) {
         log!("[MOLEMENU] 拒绝岛上试玩左左右右(免得试玩成绩写进岛上前三名)");
         return;
     }
+    // [2026-12-24 第二十轮] 占卜屋只在主村有。岛上取不到奖池,8 秒超时(-[MiniGameManager onGetDivineDataListFailed]@0xf49bc)只恢复
+    //   GameManager,NewGameManager 停在模式 5、isInteractEnabled=0,整座岛从此点不动,只能重开。
+    if id_ == 7 && outside_main_village(env).is_some() {
+        set_toast("占卜屋在自己的庄园里:请先回庄园再进".to_string());
+        log!("[MOLEMENU] 拒绝岛上进占卜屋");
+        return;
+    }
     // [2026-10-04 第八轮收尾] 物品还在摆放(编辑层挂在场景上)时不召唤。原版各入口这时都先问 [EditMenuLayer isActive]
     //   (@0x4d4bc,parent 非空即真;小游戏入口 -[GamePlayGoView showWithTarget:selector:gameId:] 0xdec54,建造/好友/邮件按钮等共 22 处)
     //   并拒绝,菜单直接 startMiniGame: 绕过了这道门:占卜「拿走所有奖励」后还没摆完的奖品会被新开一局的
@@ -1800,6 +1807,22 @@ fn mini_game(env: &mut Environment, id_: i32) {
     //   菜单触摸在运行循环里处理,不在帧栈上,可以发消息;sharedInstance 原版各入口也是直接调的。
     if refuse_while_placing(env, &format!("小游戏 {}", id_)) {
         return;
+    }
+    // [2026-12-24 第二十轮] 在别人的庄园里(模式 0、6)不召唤。startMiniGame:…@0xf3e34 不看当前模式,退出时 endMiniGame@0xf4840
+    //   一律写回 1;而存档只靠模式 0、6 认出“眼前是别人的地图”(0x7ca86、0x76880、0x7689e),写成 1 以后定时存档、切后台就把
+    //   别人的地图存进自己的 map.dat,回家后自己的建筑全没了。已经在小游戏里(5)再开一个,两层选关会叠在一起。
+    match crate::mole_dev::wrapper_game_mode(env) {
+        mode @ (-1 | 0 | 6) => {
+            log!("[MOLEMENU] 拒绝小游戏 {}:不在自己的庄园(模式 {})", id_, mode);
+            set_toast("请先回到自己的庄园,再从修改器进小游戏".to_string());
+            return;
+        }
+        5 => {
+            log!("[MOLEMENU] 拒绝小游戏 {}:已经在小游戏里", id_);
+            set_toast("请先退出正在玩的小游戏".to_string());
+            return;
+        }
+        _ => {}
     }
     // [2026-12-24 第二十轮] 枯萎提示、任务等弹层开着时也不召唤:原版这时点不到建筑([WrapperManager isLogicLayersOpen]
     //   @0x260b84)。占卜屋若带着弹层进去,出来后 Porter 拒绝上手,抽到的奖品一件都摆不出来就没了。
