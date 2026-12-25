@@ -84,6 +84,8 @@ cat > "$APP/Info.plist" <<'PLIST'
 	<key>LSRequiresIPhoneOS</key>          <true/>
 	<key>MinimumOSVersion</key>            <string>15.0</string>
 	<key>UIRequiresFullScreen</key>        <true/>
+	<!-- 不写这个键,iOS 17 起等于 true:鼠标、触控板的点击不再当手指送来,位置会错 -->
+	<key>UIApplicationSupportsIndirectInputEvents</key> <false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key> <false/>

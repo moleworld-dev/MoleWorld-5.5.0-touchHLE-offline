@@ -1200,10 +1200,9 @@ impl Window {
         // FingerId::Mouse。实际受益的是安卓(SDLSurface.java:220/236 鼠标走 onNativeMouse → SDL_SendMouseButton);桌面默认本就是 0,
         // macOS 触控板的 SDL_MOUSE_TOUCHID 触点本来就被丢弃,行为不变。这条提示在视频子系统初始化之后设置,SDL 的提示回调会立即生效,
         // 与上一行同理。
-        // iOS:make-ios-ipa.sh 生成的 Info.plist 没有 UIApplicationSupportsIndirectInputEvents,按 SDL_uikitevents.m:357-383 与
-        // README-ios.md,系统把外接鼠标当普通触摸送达,走不到 SDL_SendMouseButton,本提示在 iOS 上目前不起作用。将来若给 iOS 加这个键,
-        // 要先修 MouseButtonDown/MouseMotion 在高分屏下的点→像素换算(iOS 开了 allow_highdpi,viewport() 按 drawable 像素算,而鼠标
-        // 事件的 x/y 是点坐标,transform_input_coords 会把点当像素),否则鼠标点击位置会错位——那时已没有合成触点这条坐标正确的路兜底。
+        // iOS:[2026-12-24] Info.plist 里把 UIApplicationSupportsIndirectInputEvents 明确写成 false,系统才把鼠标、触控板当普通触摸送达。
+        // 用 iOS 17 以后的 SDK 编译时,不写这个键等于 true:点击改走 SDL_SendMouseButton,位置按点算(我们按像素换算,iPad 上落在一半处),
+        // 在 Mac 上直接跑 iPad 版时还会收不到抬起(上游 SDL #11131)。
         sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
 
         // SDL2 disables the screen saver by default, but iPhone OS enables
