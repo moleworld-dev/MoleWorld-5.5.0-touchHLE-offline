@@ -6,7 +6,7 @@
 //! [MoleWorld iOS · 性能观测底座]
 //!
 //! 目的:把"70% CPU / 110 秒涨 156MB"从估算变成**数字**。只用原子计数器(零锁、零分配、
-//! 热路径上每次一条 relaxed 原子加),每 5 秒在 `drawScene` 处打**一行**汇总,绝不每帧打日志。
+//! 热路径上每次一条 relaxed 原子加),每分钟在 `drawScene` 处打**一行**汇总,绝不每帧打日志。
 //!
 //! 四组指标:
 //! 1. GL 调用直方图:每秒 draw / TexImage2D / CompressedTexImage2D / BindTexture 次数。
@@ -155,7 +155,8 @@ fn vm_info_mb() -> Option<(f64, f64, f64, f64)> {
     None
 }
 
-/// 每帧(drawScene)调一次;内部按 5 秒节流打一行汇总。`objc_objects` = 当前 objc 活对象数。
+/// 每帧(drawScene)调一次;内部节流,每分钟打一行汇总(开着 [MEASURE_GUEST] 取证时每 5 秒一行)。
+/// `objc_objects` = 当前 objc 活对象数。
 pub fn tick(objc_objects: usize) {
     use std::sync::Mutex;
     use std::time::Instant;
@@ -183,7 +184,7 @@ pub fn tick(objc_objects: usize) {
         return;
     };
     let dt = now.duration_since(t0).as_secs_f64();
-    if dt < 5.0 {
+    if dt < if MEASURE_GUEST.load(Relaxed) { 5.0 } else { 60.0 } {
         return;
     }
     *g = Some((now, cur));

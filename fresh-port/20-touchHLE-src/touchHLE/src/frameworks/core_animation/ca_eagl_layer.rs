@@ -265,7 +265,7 @@ fn ios_find_fullscreen_eagl_layer(env: &mut Environment) -> id {
                 use std::sync::atomic::{AtomicU64, Ordering};
                 static NIL_N: AtomicU64 = AtomicU64::new(0);
                 let n = NIL_N.fetch_add(1, Ordering::Relaxed);
-                if n < 8 || n % 256 == 0 {
+                if n < 4 || n.is_power_of_two() {
                     // 复制出 packed 字段(不能直接借用 packed struct 的字段)
                     let (bw, bh) = (bsz.width, bsz.height);
                     let (sw, sh) = (ssz.width, ssz.height);
@@ -336,7 +336,7 @@ fn ios_find_fullscreen_eagl_layer(env: &mut Environment) -> id {
                 use std::sync::atomic::{AtomicU64, Ordering};
                 static TAIL_N: AtomicU64 = AtomicU64::new(0);
                 let n = TAIL_N.fetch_add(1, Ordering::Relaxed);
-                if n < 8 || n % 256 == 0 {
+                if n < 4 || n.is_power_of_two() {
                     let cls = env
                         .objc
                         .try_get_class_name(layer)

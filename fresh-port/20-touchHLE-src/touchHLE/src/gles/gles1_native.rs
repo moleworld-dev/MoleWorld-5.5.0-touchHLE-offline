@@ -678,7 +678,7 @@ impl GLES for GLES1Native<'_> {
                         c.set(v + 1);
                         v
                     });
-                    if n < 12 || n & 0x3f == 0 {
+                    if n < 4 || n.is_power_of_two() {
                         echo!("[NPOT-FIX] tex={} {}x{} -> CLAMP_TO_EDGE (n={})", tex, width, height, n);
                     }
                 } else {

@@ -332,27 +332,6 @@ pub const CLASSES: ClassExports = objc_classes! {
         return false;
     };
 
-    // [MoleWorld iOS · 诊断] present 双计数:每次 presentRenderbuffer: 都自增(快/慢路径都算),
-    // 与"只在快路径自增"的 [FRAME] 对比。[PRESENT] 仍涨而 [FRAME] 停 ⇒ guest 没冻死、只是跌出了
-    // 全屏 CAEAGLLayer 快路径(顶层被 HUD/遮罩盖住);两者都停 ⇒ guest 真卡在一次 drawScene(CPU 死循环)。
-    // 慢路径顺带打出 fullscreen/ drawable 图层归属,坐实是否被覆盖层挤出快路径。
-    // [同步 2026-09-24] 只在 iOS 打:iOS 真机排查探针;桌面每 64 帧一行会刷屏,main 没有这行日志。
-    #[cfg(target_os = "ios")]
-    {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static PRES_ALL_N: AtomicU64 = AtomicU64::new(0);
-        let n = PRES_ALL_N.fetch_add(1, Ordering::Relaxed);
-        if n & 0x3f == 0 {
-            if drawable == fullscreen_layer {
-                echo!("[PRESENT] n={} fast", n);
-            } else {
-                echo!(
-                    "[PRESENT] n={} SLOW fullscreen={:?} drawable={:?}",
-                    n, fullscreen_layer, drawable
-                );
-            }
-        }
-    }
     // We're presenting to the opaque CAEAGLLayer that covers the screen.
     // We can use the fast path where we skip composition and present directly.
     if let Some((_, layer_rotation)) = fullscreen.filter(|&(layer, _)| layer == drawable) {
@@ -1026,20 +1005,6 @@ pub(crate) unsafe fn present_composited_pixels_in_guest_view(
 /// [present_frame], trying to avoid noticeably modifying OpenGL ES state while
 /// doing so. The front and back buffers are then swapped.
 unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>) {
-    // [MoleWorld iOS · 诊断] 轻量出帧计数,【release 也开】(不带 cfg 门)。卡死时从设备日志看这条:
-    // [FRAME] 仍在增长 = 每帧还在出帧(渲染慢/内存压力,非单帧 CPU 死循环);停滞 = guest 卡在一次
-    // drawScene 从不返回 present(CPU 死循环)。用于决定性区分"CPU 死循环 vs OOM"。开销:每帧一次
-    // 原子自增 + 每 256 帧一行日志,可忽略。
-    // [同步 2026-09-24] 门控到 iOS(iOS 的 release 照样打,上面"release 也开"的语义不变);桌面 main 没有这行日志。
-    #[cfg(target_os = "ios")]
-    {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static FRAME_N: AtomicU64 = AtomicU64::new(0);
-        let n = FRAME_N.fetch_add(1, Ordering::Relaxed);
-        if n & 0xff == 0 {
-            echo!("[FRAME] n={}", n);
-        }
-    }
     // [hang debug] present 计数:卡死期间 [PRESENT] 持续增长=每帧仍在出帧(渲染慢/UI卡,非CPU死循环);
     // 停滞=guest 卡在一次 drawScene 从不返回到 present(CPU 死循环)。决定性区分两种假设。
     #[cfg(any(feature = "interp_hb", debug_assertions))]

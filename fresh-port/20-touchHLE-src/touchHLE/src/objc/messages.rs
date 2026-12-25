@@ -235,7 +235,7 @@ impl FrameHook {
             FrameHook::None => {}
             FrameHook::DrawScene => {
                 if no_jit {
-                    // 内部 5 秒打一行 [PERF] 汇总。
+                    // 内部每分钟打一行 [PERF] 汇总。
                     crate::mole_perf::tick(env.objc.object_count());
                 }
                 // 早于本帧的 updateTick→render 遍历。

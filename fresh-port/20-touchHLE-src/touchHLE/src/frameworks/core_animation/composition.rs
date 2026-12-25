@@ -1130,7 +1130,7 @@ unsafe fn upload_rgba8_pixels(gles: &mut dyn GLES, pixels: &[u8], dimensions: (u
         use std::sync::atomic::{AtomicU64, Ordering};
         static COMP_UP_N: AtomicU64 = AtomicU64::new(0);
         let n = COMP_UP_N.fetch_add(1, Ordering::Relaxed);
-        if n & 0x3f == 0 {
+        if n < 4 || n.is_power_of_two() {
             echo!("[COMP-UP] n={} {}x{}", n, dimensions.0, dimensions.1);
         }
     }
