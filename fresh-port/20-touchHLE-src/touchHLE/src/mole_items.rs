@@ -951,13 +951,43 @@ fn online_total_secs(s: &Side) -> u64 {
 // 连续登录 / 累计在线(F5-3 / F9-5)
 // ============================================================================
 
+/// 把今天记进登录日/连续天数,有变化返回 true。时间旅行期间不记(理由见 on_enter_village)。
+/// 规则:同一本地日重复记不变;昨天记过 → 连续天数 +1;断档或首次 → 1;宿主时钟回拨 → 保持原记录。
+fn note_login_day(s: &mut Side) -> bool {
+    if crate::libc::time::time_offset_secs() != 0 {
+        return false;
+    }
+    let today = local_day_index();
+    let before = (s.last_day, s.streak);
+    if s.last_day != today {
+        if s.last_day > 0 && today == s.last_day + 1 {
+            s.streak = s.streak.saturating_add(1);
+            s.last_day = today;
+        } else if s.last_day > 0 && today < s.last_day {
+            // 宿主时钟回拨:不清零也不累加
+        } else {
+            s.streak = 1;
+            s.last_day = today;
+        }
+    } else if s.streak == 0 {
+        s.streak = 1;
+    }
+    (s.last_day, s.streak) != before
+}
+
+/// 没有重新进村时的补记(切回来接着玩、挂机跨过 0 点):只认正好隔一天。差两天以上多半是玩家拨了系统时间(有人这样刷节日隐藏物品),
+/// 照 note_login_day 归 1 会冲掉攒下的连续天数,还要等真实日期追上才继续数;真断档的留给下次进村判。
+fn note_next_login_day(s: &mut Side) -> bool {
+    s.last_day > 0 && local_day_index() == s.last_day + 1 && note_login_day(s)
+}
+
 /// -[GameManager startGame:]@0x19164 前置。离线专属,只动宿主状态,不发消息。
 /// [复核修 2026-09-15] R5-3:原来挂的是 -[GameManager startGame]@0x1914c,它只是转调 [self startGame:0](0x1915e)。
 /// 进村入口有三处:-[LoadingLayer loadTarget] targetScene==4 分支发 startGame(0x12ee2e)、
 /// -[SceneMannager loadMainVillageScene] 发 startGame(0x241092)、以及 loadTarget 先 reset 各任务系统再
 /// loadFromLocal 的分支【直接】发 startGame:1(0x12f0e6)——最后这条完全绕过 startGame,
 /// 当天不记登录日、在线计时也不开始。改挂 startGame:,三处入口都经过它且每次进村只触发一次。
-/// 规则:同一本地日重复进村不变;昨天进过 → 连续天数 +1;断档或首次 → 1;宿主时钟回拨 → 保持原记录。
+/// 天数规则见 note_login_day。
 fn on_enter_village(env: &mut Environment) {
     side_ensure_loaded(env);
     // [2026-09-16] F2-05 时间旅行隔离:开发工具「时间旅行」的偏移只在内存里(重启回到现实),期间把「未来」的本地日写进 last_day,
@@ -982,33 +1012,15 @@ fn on_enter_village(env: &mut Environment) {
         );
         return;
     }
-    let today = local_day_index();
     let (changed, streak, secs) = {
         let mut s = side();
-        let before = (s.last_day, s.streak);
-        if s.last_day != today {
-            if s.last_day > 0 && today == s.last_day + 1 {
-                s.streak = s.streak.saturating_add(1);
-                s.last_day = today;
-            } else if s.last_day > 0 && today < s.last_day {
-                // 宿主时钟回拨:不清零也不累加
-            } else {
-                s.streak = 1;
-                s.last_day = today;
-            }
-        } else if s.streak == 0 {
-            s.streak = 1;
-        }
+        let changed = note_login_day(&mut s);
         s.village_entered = true;
         if s.anchor.is_none() {
             s.anchor = Some(Instant::now());
         }
         online_flush(&mut s);
-        (
-            (s.last_day, s.streak) != before,
-            s.streak,
-            online_total_secs(&s),
-        )
+        (changed, s.streak, online_total_secs(&s))
     };
     side_save(env);
     if changed {
@@ -1068,6 +1080,10 @@ fn app_lifecycle(env: &mut Environment, sel: &str) -> Option<bool> {
         "applicationWillResignActive:" | "applicationWillTerminate:" => {
             {
                 let mut s = side();
+                // 隔天切回来接着玩、挂机跨过 0 点都不经过 startGame:,离开时补记当天,否则连续天数会断。
+                if s.village_entered {
+                    note_next_login_day(&mut s);
+                }
                 online_flush(&mut s);
                 s.anchor = None;
             }
@@ -2212,6 +2228,14 @@ fn periodic_local_save_poll(env: &mut Environment) {
     if env.options.network_access {
         PERIODIC_SAVE_ON.store(false, Ordering::Relaxed);
         return;
+    }
+    // 连挂几夜、一直没离开过的,在这里补记当天。
+    let new_day = {
+        let mut s = side();
+        s.village_entered && note_next_login_day(&mut s)
+    };
+    if new_day {
+        side_save(env);
     }
     // 失焦时赶着存的这一次没过门槛(手上正拿着物件、正在加载):几秒后再试,不白占一次定时。
     if !periodic_local_save(env) && requested {
