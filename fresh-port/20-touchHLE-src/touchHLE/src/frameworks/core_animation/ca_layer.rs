@@ -154,6 +154,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         contents,
         superlayer,
         cg_context,
+        gles_texture,
         ref mut sublayers,
         ..
     } = env.objc.borrow_mut(this);
@@ -169,6 +170,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     if let Some(cg_context) = cg_context {
         CGContextRelease(env, cg_context);
+    }
+
+    if let Some(texture) = gles_texture {
+        let composition = &mut env.framework_state.core_animation.composition;
+        composition.dead_textures.push(texture);
     }
 
     assert!(superlayer == nil);

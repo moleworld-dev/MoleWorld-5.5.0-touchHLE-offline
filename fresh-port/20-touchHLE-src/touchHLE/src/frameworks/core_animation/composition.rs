@@ -175,6 +175,12 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     let window = env.window.as_mut().unwrap();
     let mut gles = window.make_internal_gl_ctx_current();
 
+    // [2026-12-24 第二十轮] 图层释放后它的纹理原来从不删除:每开关一次修改器菜单漏约 3 兆,每玩一局小游戏漏约 13 兆。
+    let dead_textures =
+        std::mem::take(&mut env.framework_state.core_animation.composition.dead_textures);
+    if !dead_textures.is_empty() {
+        unsafe { gles.DeleteTextures(dead_textures.len() as _, dead_textures.as_ptr()) };
+    }
 
     // [2026-12-24 第二十轮] 逻辑屏变了(见 mole_reflow):旧尺寸的离屏纹理丢掉重建,否则画面被裁或留旧边。
     if let Some((texture, framebuffer, size)) = env
