@@ -43,6 +43,15 @@ static = ["sdl2/bundled", "sdl2/static-link", "touchHLE_openal_soft_wrapper/stat
 # iOS 无可执行内存→纯 Rust 解释器:--no-default-features --features static,cpu_interpreter
 cpu_dynarmic = ["dep:touchHLE_dynarmic_wrapper"]
 cpu_interpreter = []
+# 解释器逐指令调试埋点(trace 环 / heartbeat / DERAIL 检测)。dev(debug_assertions)默认开;
+# release 默认【关】以消除每条指令的固定开销(显著提速)。抓脱轨/挂起时:
+#   --features static,cpu_interpreter,interp_debug
+# 等价开法:编译期环境变量 MOLE_INTERP_TRACE=1(见 src/cpu/interpreter/mod.rs 的 INTERP_TRACE)。
+interp_debug = []
+# 只开轻量心跳(打印 pc/lr/sp,不写 trace 环、不做 DERAIL),~1.05x 而非 interp_debug 的
+# ~40x。专门用来 release 速度下抓"卡死"现场(连续心跳 pc 聚成循环体):
+#   --features static,cpu_interpreter,interp_hb
+interp_hb = []
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
