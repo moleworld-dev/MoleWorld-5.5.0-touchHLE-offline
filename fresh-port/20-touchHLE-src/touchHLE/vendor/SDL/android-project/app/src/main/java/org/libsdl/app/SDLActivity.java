@@ -690,6 +690,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     /* Transition to next state */
     public static void handleNativeState() {
+        handleNativeState(false);
+    }
+
+    private static void handleNativeState(boolean focusWaitOver) {
 
         if (mNextNativeState == mCurrentNativeState) {
             // Already in same state, discard.
@@ -717,7 +721,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // Try a transition to resumed state
         if (mNextNativeState == NativeState.RESUMED) {
-            if (mSurface.mIsSurfaceReady && mHasFocus && mIsResumedCalled) {
+            // [MoleWorld] 分屏、小窗,或者全屏玩着、上面浮着聊天小窗时,焦点常在另一个应用上:游戏已经启动过,看得见、画布也就绪,
+            // 等半秒还没有焦点就接着跑,不用玩家点一下(安卓 7 起失去焦点本来也不暂停);第一次启动照旧等焦点。不能像上游 SDL3 那样
+            // 一点都不等:平时焦点只比画布晚几十毫秒,抢在它前面恢复时系统不理弹键盘的请求,打字途中切出去再回来就没有键盘了。
+            if (mSurface.mIsSurfaceReady && mIsResumedCalled && (mHasFocus || focusWaitOver)) {
                 if (mSDLThread == null) {
                     // This is the entry point to the C app.
                     // Start up the C app thread and enable sensor input for the first time
@@ -734,6 +741,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                 mSurface.handleResume();
 
                 mCurrentNativeState = mNextNativeState;
+            } else if (mSurface.mIsSurfaceReady && mIsResumedCalled && mHasMultiWindow && mSDLThread != null) {
+                mSurface.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleNativeState(mSDLThread != null);
+                    }
+                }, 500);
             }
         }
     }
