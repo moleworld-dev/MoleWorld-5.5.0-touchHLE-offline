@@ -1786,6 +1786,18 @@ fn mini_game(env: &mut Environment, id_: i32) {
     if refuse_while_placing(env, &format!("小游戏 {}", id_)) {
         return;
     }
+    // [2026-12-24 第二十轮] 枯萎提示、任务等弹层开着时也不召唤:原版这时点不到建筑([WrapperManager isLogicLayersOpen]
+    //   @0x260b84)。占卜屋若带着弹层进去,出来后 Porter 拒绝上手,抽到的奖品一件都摆不出来就没了。
+    let wm = game_singleton(env, "WrapperManager", "sharedManager");
+    if wm != nil {
+        let s = sel(env, "isLogicLayersOpen");
+        let open: u8 = msg_send(env, (wm, s));
+        if open != 0 {
+            log!("[MOLEMENU] 拒绝小游戏 {}:游戏弹层开着", id_);
+            set_toast("游戏里还开着弹窗:请先关掉,再用修改器".to_string());
+            return;
+        }
+    }
     let mgr = game_singleton(env, "MiniGameManager", "shareInstance");
     if mgr == nil {
         log!("[MOLEMENU] MiniGameManager == nil");
