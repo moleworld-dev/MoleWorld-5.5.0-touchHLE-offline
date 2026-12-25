@@ -9432,6 +9432,18 @@ fn ui43_center_on_enter(env: &mut Environment) {
         });
         ui43_root_add(rb);
     }
+    if !already {
+        // [2026-12-24 第二十轮] 层自己的缩放绕 contentSize 中点进行,CCLayer 的 contentSize 是真实屏宽,内容却按 1024 设计宽摆放:
+        // 提示框 MessageBox 自带 1.2 倍放大,1664 宽的屏上整个框往左偏 64 点。把缩放支点挪到设计区中点;
+        // 非相对锚点的层不缩放时,锚点不影响位置。
+        let rel: bool = msg_send(env, (recv, s.rel_ap));
+        let cs: CGSize = msg_send(env, (recv, s.cs));
+        let ap: CGPoint = msg_send(env, (recv, s.ap));
+        if !rel && cs.width > UI43_W + 0.5 && (ap.x - 0.5).abs() < 0.001 {
+            let np = CGPoint { x: UI43_W / 2.0 / cs.width, y: ap.y };
+            let _: () = msg_send(env, (recv, s.set_ap, np));
+        }
+    }
     if !nested && ui43_is_kind(env, recv, "CCLayerColor") {
         ui43_extend_color_quad(env, recv, off, real_w, &s);
     } else if nested && ui43_is_kind(env, recv, "CCLayerColor") {
