@@ -8780,8 +8780,8 @@ fn wants_impl<const EVER: bool>(class: &str, sel: &str) -> bool {
             && gate(ui43_mode))
         // [同步 iOS 2026-09-16] 启动第一屏竖屏 winSize 修正:不论是否开 UI43,只在缓存可能还是竖屏时放行(闩住后一次原子读)。
         || (sel == "winSize" && gate(|| WINSIZE_STALE.load(O)))
-        // [2026-09-16] 宽屏宽版底图锚点对齐(不依赖 UI43;is_widescreen() 只读两个 OnceLock)。
-        || (sel == "addChild:z:tag:" && gate(crate::window::is_widescreen))
+        // [2026-09-16] 宽屏宽版底图锚点对齐(不依赖 UI43;is_widescreen() 只读两个 OnceLock)。“左左右右”的底图在图集里,4:3 也是宽版。
+        || (sel == "addChild:z:tag:" && (class == "WashRoomGame" || gate(crate::window::is_widescreen)))
         // [2026-09-16] G-07 / A2-03+G-04 作弊开关新增臂的粗筛,按 F10-2「受开关门控的 sel」写法:只在对应开关开着时放行这几个选择子。
         //   没把 NewSceneQuest/DailyQuest/VipQuest/NewSceneShop/Bridge/Ladder/SpacialObject/YellowDuck、CutFruit/BugGame/Plow/WashRoomGame
         //   加进上面的 CLASSES:那样开关关着时,这些类的每条消息(地图对象每帧的 innerupdate:/visit、小游戏每帧的更新)也要 to_string 两次、
@@ -9535,25 +9535,27 @@ fn washroom_edge_site(lr: u32) -> bool {
     matches!(lr, 0x3588a8 | 0x35bd5c | 0x35bdc2)
 }
 
-/// [2026-12-24 第二十轮] “左左右右”小游戏的宽屏位置。返回 true = 消息已在这里完成。
+/// [2026-12-24 第二十轮] “左左右右”小游戏的摆放位置。返回 true = 消息已在这里完成。
 /// · 右边的粉色卡车摆在“背景图宽 − 100”(-[WashRoomGame setBg]@0x358640):背景换成宽版以后被推到 1746,整辆车跑出屏幕,
 ///   只剩背景里的车门洞和台阶。扣掉宽版多出来的宽度,回到 924。
 /// · 海上的三条帆船漂到 winSize.宽 + 船宽 就跳回 −船宽(-[WashRoomGame updateMiniGame:]@0x35ba68),宽屏上在海面中间
 ///   凭空消失又凭空冒出来。改成过了真实右边才跳、跳到真实左边外。
 fn washroom_edge_fix(env: &mut Environment, sel: SEL, sb: u32, s: &Ui43FastSels) -> bool {
+    let regs = *env.cpu.regs();
+    let lr = regs[14] & !1u32;
+    // 底图打在图集里,4:3 的屏幕也是宽版,同样要扣。
+    if lr == 0x3588a8 && sb == s.set_pos {
+        let x = f32::from_bits(regs[2]);
+        if x > UI43_W {
+            env.cpu.regs_mut()[2] = (x - (WIDE_BG_W - UI43_W)).to_bits();
+        }
+        return false;
+    }
     let off = ui43_offset_x(env);
     if off < 1.0 || !ui43_mode() {
         return false;
     }
-    let regs = *env.cpu.regs();
-    match regs[14] & !1u32 {
-        0x3588a8 if sb == s.set_pos => {
-            let x = f32::from_bits(regs[2]);
-            if x > UI43_W {
-                env.cpu.regs_mut()[2] = (x - (WIDE_BG_W - UI43_W)).to_bits();
-            }
-            false
-        }
+    match lr {
         // 只有“过没过右边”这一次读位置要扣掉右移量(stret:r0=缓冲区, r1=船)。
         0x35bd5c if sb == s.pos => {
             let boat: id = Ptr::from_bits(regs[1]);
@@ -10009,7 +10011,8 @@ fn ui43_on_add_child(env: &mut Environment) {
 /// 修法:加进节点树时(addChild:z:tag: 是 cocos2d 所有 addChild 变体的汇合点)把锚点 x 从设计锚点 a
 /// 映射成 (a·1024 + 411)/1846,原画左边缘就回到按 1024 宽设计时的位置。只认 contentSize 恰为 1846×768、
 /// scaleX=1、锚点 x 恰为 0 或 1 的 CCSprite:映射后的锚点不再是 0/1,重复触发(子类 addChild 转发 super、
-/// 同一精灵再次加入)天然幂等;锚点 0.5 映射后仍是 0.5,不用处理。4:3 下 is_widescreen() 为假,不进这里。
+/// 同一精灵再次加入)天然幂等;锚点 0.5 映射后仍是 0.5,不用处理。4:3 下只有“左左右右”进这里:它的底图打在图集里,
+/// 不经 fs 层换图,任何比例的屏幕都是宽版。
 fn wide_bg_align_on_add_child(env: &mut Environment) {
     let child: id = Ptr::from_bits(env.cpu.regs()[2]);
     if child == nil || !ui43_is_kind(env, child, "CCSprite") {
@@ -11731,7 +11734,7 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
         }
     }
     // [2026-09-16] 宽屏宽版底图按设计锚点对齐(见 wide_bg_align_on_add_child);不 return,下面的 UI43 臂照常处理。
-    if sel == "addChild:z:tag:" && crate::window::is_widescreen() {
+    if sel == "addChild:z:tag:" && (class == "WashRoomGame" || crate::window::is_widescreen()) {
         wide_bg_align_on_add_child(env);
     }
     // [MoleWorld 宽屏适配·居中偏移 v2] 已右移根层收到迟到的全宽背景子节点 → 当场拉伸铺满(见 ui43_on_add_child)。
