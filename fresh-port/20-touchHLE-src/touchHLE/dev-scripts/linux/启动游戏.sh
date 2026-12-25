@@ -1,6 +1,6 @@
 #!/bin/sh
 # ============================================================
-#  摩尔庄园HD · touchHLE Linux 启动器  (v0.0.4 beta)
+#  摩尔庄园HD · touchHLE Linux 启动器
 #
 #  启动方式(任选其一):
 #    · 终端:        ./启动游戏.sh
@@ -44,7 +44,7 @@ run_game() {
     echo ""
     echo "⚠ 游戏异常退出(返回码 $st)。"
     echo "  若需反馈,请把上面的报错信息截图,提交到 GitHub Issues:"
-    echo "  https://github.com/Shad0w23333/MoleWorld-5.5.0-touchHLE-offline/issues"
+    echo "  https://github.com/moleworld-dev/MoleWorld-5.5.0-touchHLE-offline/issues"
   fi
   if [ -t 0 ]; then printf "按回车键关闭..."; read -r _ || true; fi
   return $st

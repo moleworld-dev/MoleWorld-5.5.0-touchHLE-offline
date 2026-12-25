@@ -137,6 +137,11 @@ fn compile_sdl2(sdl2_build_path: &Path, target_os: &str) -> PathBuf {
         cfg.define("VIDEO_OPENGLES", "OFF");
     }
 
+    // [MoleWorld] 声音走 OpenAL,用不上 SDL 的 sndio。明确关掉:沿用旧的构建目录时,CMake 还记着以前装过 sndio,会去找已经没有的头文件。
+    if target_os.contains("linux") {
+        cfg.define("SDL_SNDIO", "OFF");
+    }
+
     if target_os == "android" {
         let ndk_home = env::var("ANDROID_NDK_HOME")
             .expect("ANDROID_NDK_HOME environment variable must be set when compiling for Android");

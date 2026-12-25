@@ -51,6 +51,8 @@ fn main() {
         build.define("ALSOFT_UTILS", "OFF");
         build.define("ALSOFT_NO_CONFIG_UTIL", "ON");
         build.define("ALSOFT_EXAMPLES", "OFF");
+        // 不编 sndio:它是硬链接进来的,没装 libsndio 的 Linux 电脑会打不开游戏。PulseAudio、ALSA 都是运行时再找,够用。
+        build.define("ALSOFT_BACKEND_SNDIO", "OFF");
 
         let openal_soft_out = build.build();
 
@@ -59,10 +61,6 @@ fn main() {
         link_search(&openal_soft_out.join("lib64"));
 
         // Some dependencies of OpenAL Soft.
-        if os.eq_ignore_ascii_case("linux") {
-            // OpenAL on Linux depends on sndio, needs to be dynamically linked
-            println!("cargo:rustc-link-lib=dylib=sndio");
-        }
         if os.eq_ignore_ascii_case("android") {
             println!("cargo:rustc-link-lib=dylib=OpenSLES");
         }
