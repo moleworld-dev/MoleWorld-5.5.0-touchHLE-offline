@@ -65,6 +65,21 @@ pub fn settle_other_audio() {
     }
 }
 
+/// [2026-12-24 第二十轮] 每轮事件循环调一次。iOS 上来电、闹钟、Siri 等中断结束,或从后台回来、会话重新激活以后,把自己的声音输出
+/// 停一次再启动:系统停掉过它,OpenAL 不知道,不管的话要重开游戏才有声音。别的平台空操作。
+pub fn restart_audio_after_interruption() {
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn MoleWorld_Audio_TakeRestart() -> std::ffi::c_int;
+        }
+        if unsafe { MoleWorld_Audio_TakeRestart() } != 0 {
+            crate::audio::openal::pause_all_devices();
+            crate::audio::openal::resume_all_devices();
+        }
+    }
+}
+
 /// 有没有别的 App 在放音频(原版 kAudioSessionProperty_OtherAudioIsPlaying)。桌面平台恒为假。
 pub fn other_audio_playing() -> bool {
     #[cfg(target_os = "ios")]
@@ -92,17 +107,22 @@ pub enum AudioCategory {
     SoloAmbient,
 }
 
-/// 上次交给宿主的类别(-1 = 还没设过);游戏每次 setMode:/回前台都会重设,相同就不再打扰宿主。
+/// 上次交给宿主的类别(-1 = 还没设过);游戏每次 setMode:/回前台都会重设,相同就不再打扰宿主(iOS 除外)。
 static LAST_CATEGORY: AtomicI8 = AtomicI8::new(-1);
 
 /// 把游戏请求的音频会话类别交给宿主。桌面平台空操作。
 #[cfg_attr(target_os = "ios", allow(unused_variables))]
 pub fn set_audio_category(env: &mut Environment, category: AudioCategory) {
     let mix = category == AudioCategory::Ambient;
-    if LAST_CATEGORY.swap(mix as i8, Ordering::Relaxed) == mix as i8 {
+    let same = LAST_CATEGORY.swap(mix as i8, Ordering::Relaxed) == mix as i8;
+    // [2026-12-24 第二十轮] iOS 每次都交给宿主:接完电话、从后台回来时,要是别的 App 正在放声音,类别前后都是 Ambient、没有变,
+    // 会话却已被系统停掉,要借这一步重新激活、把输出重启(见 SDL_uikitmoleworld.m 的 MoleWorld_Audio_SetCategory)。
+    if same && !cfg!(target_os = "ios") {
         return;
     }
-    log!("[音频会话] 游戏请求类别 {:?}(与别的 App 混音:{})", category, mix);
+    if !same {
+        log!("[音频会话] 游戏请求类别 {:?}(与别的 App 混音:{})", category, mix);
+    }
     #[cfg(target_os = "ios")]
     {
         extern "C" {

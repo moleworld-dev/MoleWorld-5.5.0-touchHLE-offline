@@ -17,6 +17,28 @@
  * 别的 App 的音乐停掉,之后再问就永远是「没有」。 */
 static int moleworld_audio_prepared = 0;
 
+/* [2026-12-24 第二十轮] 来电、闹钟、Siri、别的 App 独占声音,以及应用在后台被挂起时,系统会停掉我们的会话和输出单元。OpenAL 不知道,
+ * 之后一直当自己在放,其实没有声音,要重开游戏。被停过就记下来,等会话重新激活,由 Rust 侧把输出停一次再启动
+ * (mole_host.rs 的 restart_audio_after_interruption)。系统不保证一定发「中断结束」;而回到前台时游戏总会重新设一次类别
+ * (-[CDAudioManager applicationDidBecomeActive] → setMode:),所以在 SetCategory 里一并处理,也不会抢先激活、
+ * 停掉玩家正在听的别的声音。 */
+static atomic_int moleworld_audio_interrupted = 0;
+static atomic_int moleworld_audio_restart = 0;
+
+static void
+MoleWorld_Audio_DidReactivate(void)
+{
+    if (atomic_exchange(&moleworld_audio_interrupted, 0)) {
+        atomic_store(&moleworld_audio_restart, 1);
+    }
+}
+
+int
+MoleWorld_Audio_TakeRestart(void)
+{
+    return atomic_exchange(&moleworld_audio_restart, 0);
+}
+
 static void
 MoleWorld_Audio_Prepare(void)
 {
@@ -33,6 +55,31 @@ MoleWorld_Audio_Prepare(void)
     if (![session setActive:YES error:&err]) {
         NSLog(@"[MoleWorld] 音频会话:激活失败 %@", err);
     }
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    /* 回前台时才记:锁屏时失活可能排到进后台之后才处理,游戏那时还会设一次类别,提前记会被它用掉 */
+    [center addObserverForName:UIApplicationWillEnterForegroundNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification *note) {
+        atomic_store(&moleworld_audio_interrupted, 1);
+    }];
+    [center addObserverForName:AVAudioSessionInterruptionNotification
+                        object:session
+                         queue:nil
+                    usingBlock:^(NSNotification *note) {
+        NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan) {
+            atomic_store(&moleworld_audio_interrupted, 1);
+        } else if ([UIApplication sharedApplication].applicationState != UIApplicationStateBackground) {
+            /* 拒接来电、关掉闹钟:游戏没离开过前台,不会再设一次类别 */
+            NSError *error = nil;
+            if ([[AVAudioSession sharedInstance] setActive:YES error:&error]) {
+                MoleWorld_Audio_DidReactivate();
+            } else {
+                NSLog(@"[MoleWorld] 音频会话:中断结束后激活失败 %@", error);
+            }
+        }
+    }];
 }
 
 int
@@ -59,7 +106,9 @@ MoleWorld_Audio_SetCategory(int mix_with_others)
         err = nil;
         if (![session setActive:YES error:&err]) {
             NSLog(@"[MoleWorld] 音频会话:激活 %@ 失败 %@", category, err);
+            return;
         }
+        MoleWorld_Audio_DidReactivate();
     }
 }
 
