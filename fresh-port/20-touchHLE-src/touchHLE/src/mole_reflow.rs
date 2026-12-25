@@ -186,6 +186,12 @@ fn village_busy(env: &mut Environment) -> Option<&'static str> {
         return Some("加载画面开着");
     }
     let gm = singleton(env, "GameManager", "sharedManager");
+    // 首充礼包窗口挂在村庄界面层上却不带 tag(0x38052c),hasTopView 只认 tag > 0(0x1b798),认不出;它的待办在弹出那一刻
+    // 就清了,被重新进村拆掉的话奖励再也领不到。
+    let ui = read_id_at(env, gm.to_bits() + ivar_offset(env, 0xb03200, 240));
+    if find_node_by_class(env, ui, "FirstChargeGiftsLayer", 13) != nil {
+        return Some("首充礼包开着");
+    }
     for (name, want, why) in [
         ("isInteractEnabled", 1u8, "村庄暂时不能操作(引导、提示框或动画中)"),
         ("hasTopView", 0, "有界面开着"),
