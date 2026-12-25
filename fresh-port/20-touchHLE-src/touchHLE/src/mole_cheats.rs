@@ -8755,8 +8755,8 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
                 | "addChild:z:tag:"
                 | "addSubview:" // [宽屏适配·居中偏移 v2] 挂到 EAGLView 上的 UIKit 子视图随根层右移
         ))
-        // [2026-12-24 第二十轮] 宽屏:进村时把镜头夹进可活动范围(见 village_view_clamp)。
-        || (class == "VillageLayer" && sel == "initIconParent")
+        // [2026-12-24 第二十轮] 宽屏:进村、进岛时把镜头夹进可活动范围(见 village_view_clamp)。
+        || (sel == "initIconParent" && matches!(class, "VillageLayer" | "HolidayVillageLayer"))
         // [2026-12-24 第二十轮] 客服页四个按钮弹完「网络错误」照样停画面,整局定住(见 intercept 同名臂)。
         || (class == "CustomerServiceLayer" && sel == "pauseGame")
         // [2026-12-24 第二十轮] 宽屏:拍照相框列表的可见宽(见 photo_list_fit)。
@@ -9820,6 +9820,9 @@ fn photo_list_fit(env: &mut Environment, lr: u32) {
 /// 右边多露出约 700 点,房子全挤在左边;玩家第一次拖地图时原版 checkBounding 一夹,整个画面猛跳一大截。4:3 只差 62 点,不动。
 /// 挂在 initIconParent 上:两条载入路径(0x205dc、0x20a64)都是 resetPosAndZoom → setBkg → initIconParent。夹位置用原版自己的
 /// checkBounding;可活动范围查不到或比屏幕窄时不动。修改器的「视角归位」走同一处。
+///
+/// 黄金岛同样:-[HolidayVillageLayer init]@0x239218 把进岛位置写死成 (−540, −450),1664 宽的屏幕右边露出 44 点地图外的绿底,
+/// 拖一下才被夹回去。-[HolidayVillageLayer initVillageLayer]@0x23ce28 里 setAreas 在前、initIconParent 在最后,挂同一处。
 pub fn village_view_clamp(env: &mut Environment, layer: id) {
     let off = ui43_offset_x(env);
     if layer == nil || off < 1.0 {
@@ -11252,6 +11255,7 @@ fn island_purge_village_store(env: &mut Environment) {
 /// iPad 宽 1024 < 1590 没事;手机宽 1670 时 1.0 × 1590 < 屏宽,-[InGameLayer checkBounding]@0x240434 的左右界反了,
 /// 位置每次都被夹到两端之一。这里只把原版自己的缩放下限提前到进岛后应用:当前缩放低于下限就 setScale: 到下限,再让原版
 /// checkBounding 夹位置。4:3 和 iPad 上下限 ≤ 1,不触发。在岛存档节拍里调用(宿主自排的选择子,栈上没有游戏方法体,可以发消息)。
+/// [2026-12-24 第二十轮] 岛图层建好时先应用一次(initIconParent),进岛第一秒不再跳一下;节拍里的这次照旧兜底(岛上扩地、转屏后)。
 fn island_apply_min_zoom(env: &mut Environment) {
     let Some(mgr) = peek_u32(env, 0xb40be0).filter(|&p| p != 0) else {
         return;
@@ -11259,7 +11263,10 @@ fn island_apply_min_zoom(env: &mut Environment) {
     let Some(layer_bits) = peek_ivar(env, mgr, 0xb06008).filter(|&p| p != 0) else {
         return;
     };
-    let layer: id = Ptr::from_bits(layer_bits);
+    island_fit_min_zoom(env, Ptr::from_bits(layer_bits));
+}
+
+fn island_fit_min_zoom(env: &mut Environment, layer: id) {
     let s_area = env.objc.register_host_selector("curVisibleArea".to_string(), &mut env.mem);
     let s_scale = env.objc.register_host_selector("scale".to_string(), &mut env.mem);
     let area: CGRect = msg_send(env, (layer, s_area));
@@ -11572,14 +11579,18 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
         ui43_center_on_enter(env);
         return false;
     }
-    if class == "VillageLayer" && sel == "initIconParent" {
+    if sel == "initIconParent" && matches!(class, "VillageLayer" | "HolidayVillageLayer") {
         let saved = [
             env.cpu.regs()[0],
             env.cpu.regs()[1],
             env.cpu.regs()[2],
             env.cpu.regs()[3],
         ];
-        village_view_clamp(env, Ptr::from_bits(saved[0]));
+        let layer: id = Ptr::from_bits(saved[0]);
+        if class == "HolidayVillageLayer" {
+            island_fit_min_zoom(env, layer);
+        }
+        village_view_clamp(env, layer);
         for (i, v) in saved.iter().enumerate() {
             env.cpu.regs_mut()[i] = *v;
         }
