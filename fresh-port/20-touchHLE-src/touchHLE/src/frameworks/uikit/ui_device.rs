@@ -38,7 +38,11 @@ fn offline_device_name() -> &'static str {
         } else {
             cleaned.trim().to_string()
         };
-        log!("[设备名] 离线 [UIDevice name] = 「{}」(新号默认昵称)", name);
+        // 设备名常带本人称呼(Mac 默认是「某某的 MacBook Pro」),而日志会被贴到群里和公开的 issue,只记字数。
+        log!(
+            "[设备名] 离线 [UIDevice name] 已取到,{} 个字(新号默认昵称)",
+            name.chars().count()
+        );
         name
     })
 }

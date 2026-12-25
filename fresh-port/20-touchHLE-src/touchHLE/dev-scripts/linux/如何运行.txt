@@ -34,6 +34,7 @@ Linux x86_64
     (例如 Debian/Ubuntu: sudo apt install libgl1 libasound2t64 libpulse0)。
 
 遇到问题:
-  请把终端里的报错信息截图,提交到 GitHub Issues:
+  请把本文件夹里的 touchHLE_log.txt 和 touchHLE_log.prev.txt 附到 GitHub Issues
+  (没有这两个文件时,按方式 1 在终端里打开,把报错截图发来):
   https://github.com/moleworld-dev/MoleWorld-5.5.0-touchHLE-offline/issues
 ================================================================

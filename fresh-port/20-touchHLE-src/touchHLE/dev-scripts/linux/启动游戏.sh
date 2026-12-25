@@ -43,7 +43,7 @@ run_game() {
   if [ "$st" -ne 0 ]; then
     echo ""
     echo "⚠ 游戏异常退出(返回码 $st)。"
-    echo "  若需反馈,请把上面的报错信息截图,提交到 GitHub Issues:"
+    echo "  若需反馈,请把上面的报错信息截图,连同游戏文件夹里的 touchHLE_log.txt 一起提交到 GitHub Issues:"
     echo "  https://github.com/moleworld-dev/MoleWorld-5.5.0-touchHLE-offline/issues"
   fi
   if [ -t 0 ]; then printf "按回车键关闭..."; read -r _ || true; fi

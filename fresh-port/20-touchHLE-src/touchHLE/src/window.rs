@@ -3691,7 +3691,7 @@ pub fn show_error_messagebox(window: Option<&Window>, error_message: &str) {
     let log_hint = if cfg!(any(target_os = "ios", target_os = "android")) {
         "请在「文件」App 里找到摩尔庄园HD 文件夹,把 touchHLE_log.txt(重开游戏后是 touchHLE_log.prev.txt)发给开发者。"
     } else {
-        "请把游戏文件夹里的 touchHLE_log.txt(重开游戏后是 touchHLE_log.prev.txt)发给开发者。"
+        "请点「打开日志所在文件夹」,把里面的 touchHLE_log.txt(重开游戏后是 touchHLE_log.prev.txt)发给开发者。"
     };
     let Ok(clicked_button) = messagebox::show_message_box(
         messagebox::MessageBoxFlag::ERROR,
