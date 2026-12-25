@@ -247,6 +247,15 @@ fn compute_fill_portrait(base_short: u32, long: u32, short: u32) -> (u32, u32) {
     (base_short, landscape_long)
 }
 
+/// 竖着的画布一般是手机还没转成横屏,等它转过来就好;比整块屏幕还瘦长的只能是窄窗口(iPad 窗口、平板和折叠屏的分屏),
+/// 不会再转,横屏画面在里面按 4:3 排版最大。
+fn is_narrow_window(video_ctx: &sdl2::VideoSubsystem, w: u32, h: u32) -> bool {
+    video_ctx.display_bounds(0).is_ok_and(|db| {
+        let (long, short) = (db.width().max(db.height()), db.width().min(db.height()));
+        h as f32 / w as f32 > long as f32 / short as f32 * 1.02
+    })
+}
+
 /// [2026-10-07 第十一轮 R11-H-1] 桌面窗口模式:窗口按 1024×768 客户区建、按整块屏幕(含任务栏)居中,程序也不声明高分屏感知。
 /// Windows 笔记本常见的 1920×1080@150% 缩放下逻辑屏只有 1280×720,比 768 的客户区还矮,标题栏跑到屏幕外,顶部或底部
 /// 一条被屏幕边缘/任务栏挡住(拖不动窗口、看不到底部按钮)。这里建窗后取窗口所在屏的可用区域(扣任务栏/菜单栏)与边框
@@ -1282,6 +1291,7 @@ impl Window {
                 .or_else(test_canvas)
                 .or_else(|| video_ctx.display_bounds(0).ok().map(|db| db.size()))
             {
+                let dh = if is_narrow_window(&video_ctx, dw, dh) { dw * 3 / 4 } else { dh };
                 set_auto_portrait(device_family, dw, dh, "屏");
             }
         }
@@ -3597,6 +3607,7 @@ impl Window {
         if dw == 0 || dh == 0 {
             return;
         }
+        let dh = if is_narrow_window(&self.video_ctx, dw, dh) { dw * 3 / 4 } else { dh };
         // 点与像素换算的零头(不到 0.5%)不算变化。
         let canvas = (dw.max(dh) as f32 / dw.min(dh) as f32).clamp(4.0 / 3.0, fill_max_aspect());
         if (canvas / (long as f32 / short as f32) - 1.0).abs() > 0.005 {
@@ -3616,8 +3627,11 @@ impl Window {
         }
         let (short, long) = auto_portrait()?;
         let (dw, dh) = self.window.drawable_size();
+        if dw == 0 || dh == 0 {
+            return None;
+        }
         // 整块竖屏(手机还没转过来):等它转正。
-        if dw == 0 || dh == 0 || dh as f32 / dw as f32 > 1.9 {
+        if dh as f32 / dw as f32 > 1.9 && !is_narrow_window(&self.video_ctx, dw, dh) {
             return None;
         }
         // 竖着的画布(上下分屏、窄窗口)里放横屏画面,4:3 占得最大。
