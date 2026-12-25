@@ -1,0 +1,239 @@
+name: 启动检查(Linux / Windows / macOS / 安卓)
+
+# 把程序真的启动起来,走到标题、点进游戏、点过开场剧情,再切后台回来,确认不闪退、不黑屏;安卓另外过一遍折叠屏开合、
+# 各种屏幕比例、转向、锁屏、分屏和一千多次随机乱点。v1.0.1 的安卓包一打开就闪退,就是因为发版前没有任何一步启动过它
+# (拿那一版跑这套检查,会判不通过)。
+# 推到 ci/ 开头的分支、手动触发,或由发版流程调用。只留日志和截图,不出包、不碰发布页。
+
+on:
+  push:
+    branches: ["ci/**"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  T: fresh-port/20-touchHLE-src/touchHLE
+  GAME: fresh-port/01-cracked/Payload/MoleWorld.app
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fresh-port/20-touchHLE-src/touchHLE
+      - name: 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake clang build-essential pkg-config libboost-dev libasound2-dev libpulse-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxinerama-dev \
+            libwayland-dev libxkbcommon-dev libudev-dev libdbus-1-dev \
+            xvfb libgl1-mesa-dri python3-pil
+      - name: 编译
+        working-directory: ${{ env.T }}
+        run: cargo build --release
+      - name: 启动
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" \
+            bash "$T/dev-scripts/mw-desktop-smoke.sh" "$T/target/release/touchHLE" "$GAME" "$RUNNER_TEMP/out"
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-linux
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fresh-port/20-touchHLE-src/touchHLE -> C:\t
+      - name: Boost、CMake、软件渲染的 OpenGL
+        shell: bash
+        working-directory: ${{ env.T }}
+        run: |
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o boost.7z "https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z"
+          7z -ovendor x boost.7z > /dev/null && mv vendor/boost_1_81_0 vendor/boost
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o cmake.zip "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip"
+          7z -ovendor x cmake.zip > /dev/null && mv vendor/cmake-3.31.6-windows-x86_64 vendor/cmake
+          mkdir -p "$RUNNER_TEMP/mesa" && cd "$RUNNER_TEMP/mesa"
+          gh release download -R pal1000/mesa-dist-win -p 'mesa3d-*-release-msvc.7z' && 7z x mesa3d-*-release-msvc.7z > /dev/null
+          python -m pip install --quiet pillow
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: 编译
+        working-directory: ${{ env.T }}
+        run: cargo build --release
+        env:
+          CMAKE: ${{ github.workspace }}\fresh-port\20-touchHLE-src\touchHLE\vendor\cmake\bin\cmake.exe
+          CARGO_TARGET_DIR: C:\t
+      - name: 启动
+        shell: bash
+        run: |
+          # 只放桌面 OpenGL 的两个文件:连 libEGL、libGLESv1_CM 一起放的话,SDL 会改走原生 ES 1.1,玩家的电脑上没有这条路。
+          mkdir -p "$RUNNER_TEMP/bin" && cp /c/t/release/touchHLE.exe "$RUNNER_TEMP/mesa/x64/"{opengl32,libgallium_wgl}.dll "$RUNNER_TEMP/bin/"
+          bash "$T/dev-scripts/mw-desktop-smoke.sh" "$RUNNER_TEMP/bin/touchHLE.exe" "$GAME" "$RUNNER_TEMP/out"
+        env:
+          GALLIUM_DRIVER: llvmpipe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-windows
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fresh-port/20-touchHLE-src/touchHLE
+      - run: brew install boost && python3 -m pip install --quiet --break-system-packages pillow
+      - name: 编译
+        working-directory: ${{ env.T }}
+        run: cargo build --release
+        env:
+          CMAKE_PREFIX_PATH: /opt/homebrew
+          BOOST_ROOT: /opt/homebrew
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      - name: 启动
+        run: bash "$T/dev-scripts/mw-desktop-smoke.sh" "$T/target/release/touchHLE" "$GAME" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-macos
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
+
+  # 构建机只有 x86_64 的安卓模拟器能硬件加速,所以单独编一个 x86_64 包来跑。它和正式的 arm64 包共用同一份 Java、SDL、
+  # 启动流程和游戏代码,能拦住「一启动就崩」这一类;arm64 的即时编译和真机显卡仍要真机看。
+  android-apk:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ env.T }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 腾出磁盘
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Rust 工具链
+        working-directory: .
+        run: rustup target add x86_64-linux-android && cargo install cargo-ndk@3.5.4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fresh-port/20-touchHLE-src/touchHLE
+          key: android-x86_64
+      - name: Boost、CMake、Gradle、NDK
+        run: |
+          get() { curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/$1" "$2"; }
+          get boost.7z "https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z"
+          get cmake.tgz "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz"
+          get gradle.zip "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
+          get ndk.zip "https://dl.google.com/android/repository/android-ndk-r25c-linux.zip"
+          7z -ovendor x "$RUNNER_TEMP/boost.7z" > /dev/null && mv vendor/boost_1_81_0 vendor/boost
+          tar xzf "$RUNNER_TEMP/cmake.tgz" -C vendor && mv vendor/cmake-3.31.6-linux-x86_64 vendor/cmake
+          7z -ogradle x "$RUNNER_TEMP/gradle.zip" > /dev/null
+          7z -oandroid-ndk -snld x "$RUNNER_TEMP/ndk.zip" > /dev/null
+          rm -f "$RUNNER_TEMP"/{boost.7z,cmake.tgz,gradle.zip,ndk.zip}
+          sudo ln -sfn "$PWD/android-ndk/android-ndk-r25c" "$ANDROID_SDK_ROOT/ndk/25.2.9519653"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
+      - name: 游戏放进安装包
+        run: |
+          mkdir -p _ipa_stage/Payload android/app/src/main/assets
+          cp -r ../../01-cracked/Payload/MoleWorld.app _ipa_stage/Payload/
+          find _ipa_stage \( -name "*.decoded.plist" -o -name ".DS_Store" \) -delete
+          rm -f android/app/src/main/assets/MoleWorld.ipa
+          ( cd _ipa_stage && zip -r -X -0 -q "../android/app/src/main/assets/MoleWorld.ipa" Payload ) && rm -rf _ipa_stage
+      - name: 编译 x86_64 包
+        working-directory: ${{ env.T }}/android
+        run: |
+          # 依赖站偶尔限流(429),隔一会儿再试
+          for i in 1 2 3; do
+            ../gradle/gradle-8.11.1/bin/gradle assembleRelease -PmoleAbi=x86_64 && break
+            [ $i -lt 3 ] && sleep 60 || exit 1
+          done
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/smoke.apk" && ls -la "$RUNNER_TEMP/smoke.apk"
+        env:
+          ANDROID_NDK_ROOT: "/usr/local/lib/android/sdk/ndk/25.2.9519653"
+          ANDROID_NDK: "/usr/local/lib/android/sdk/ndk/25.2.9519653"
+          ANDROID_NDK_HOME: "/usr/local/lib/android/sdk/ndk/25.2.9519653"
+          CMAKE: "${{ github.workspace }}/fresh-port/20-touchHLE-src/touchHLE/vendor/cmake/bin/cmake"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-android-apk
+          path: ${{ runner.temp }}/smoke.apk
+          retention-days: 3
+
+  android:
+    needs: android-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 安卓 13 及以前的系统镜像不支持下面的 GuestAngle,模拟器开不起来,只能真机看
+          - { slug: 安卓15, api: 35, target: google_apis }
+          - { slug: 安卓16, api: 36, target: default }
+    name: android (${{ matrix.slug }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-android-apk
+          path: ${{ runner.temp }}
+      - name: 打开硬件虚拟化
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm && sleep 2
+          test -w /dev/kvm   # 不可写就停,否则会悄悄退成慢几十倍的软件模拟
+          sudo apt-get install -y --no-install-recommends python3-pil
+      - name: 在模拟器里启动
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disk-size: 6G
+          emulator-boot-timeout: 420
+          # 系统改用 ANGLE:模拟器自带的 GLES 1.1 驱动删帧缓冲时会自己崩。宿主显卡用 lavapipe,别的软件后端在新系统上起不来。
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu lavapipe -feature GuestAngle
+          script: bash "$T/dev-scripts/mw-android-smoke.sh" "$RUNNER_TEMP/smoke.apk" "$RUNNER_TEMP/out" emulator-5554 "$T/dev-scripts/mw-android-fold.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-android-api${{ matrix.api }}
+          path: ${{ runner.temp }}/out/
