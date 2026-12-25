@@ -9242,20 +9242,12 @@ fn ui43_sels(env: &mut Environment) -> Ui43Sels {
     }
 }
 
-/// [MoleWorld 宽屏适配·诊断] [UI43] 逐节点日志:MOLE_UI43_DEBUG=1 开、=0 关。
-/// **iOS 真机默认开**(没有环境变量,而 v2 虚拟世界方案仍在验收期;量很小:面板进场/铺底/子视图右移
-/// 各一行,坐标换算前 40 次 + 之后每 200 次一行)。桌面默认关。验收结束后把 iOS 也改回默认关。
+/// [MoleWorld 宽屏适配·诊断] [UI43] 逐节点日志:MOLE_UI43_DEBUG=1 才开。
+/// [2026-12-24 第二十轮] iOS 以前默认开着(方案验收期没有别的办法看日志),现在各平台一律默认关;原先单独给逐触摸日志
+/// 用的 ui43_debug_touch 也就不需要了。
 fn ui43_debug() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("MOLE_UI43_DEBUG").map(|v| v != "0").unwrap_or(cfg!(target_os = "ios")))
-}
-
-/// [2026-11-07 第十九轮 R19-H-1] 逐触摸事件的 [UI43] 日志(滚动表格命中换算、坐标换算)只在显式设了 MOLE_UI43_DEBUG=1 时打。
-/// iOS 上 ui43_debug() 默认开(界面进场等低频日志留着排查 TestFlight),但这两类每次按下/移动都会走到:拖建造商店、
-/// 选关等居中界面里的列表时每个移动事件同步写一行(SDL_Log → NSLog + 日志文件),解释器上拖得越久越卡。
-fn ui43_debug_touch() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("MOLE_UI43_DEBUG").map(|v| v != "0").unwrap_or(false))
+    *S.get_or_init(|| std::env::var("MOLE_UI43_DEBUG").is_ok_and(|v| v != "0"))
 }
 
 /// [MoleWorld 宽屏适配·诊断] 对象的运行时类名(nil → "nil")。
@@ -10340,7 +10332,7 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
                     q.x = -1.0e6;
                 }
                 env.mem.write(MutPtr::<CGPoint>::from_bits(regs[0]), q);
-                if ui43_debug_touch() {
+                if ui43_debug() {
                     let (qx, qy) = (q.x, q.y);
                     log!("[UI43] 滚动表格命中 lr={:#x} 世界点 → 设计 ({:.0},{:.0})", lr, qx, qy);
                 }
@@ -10378,7 +10370,7 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
                 }
             };
             env.mem.write(MutPtr::<CGPoint>::from_bits(regs[0]), out);
-            if ui43_debug_touch() {
+            if ui43_debug() {
                 static N: AtomicU32 = AtomicU32::new(0);
                 let n = N.fetch_add(1, O);
                 if n < 40 || n % 200 == 0 {

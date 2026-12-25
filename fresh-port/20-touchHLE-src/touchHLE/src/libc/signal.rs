@@ -21,7 +21,9 @@ fn signal(env: &mut Environment, signum: i32, handler: MutVoidPtr) -> MutVoidPtr
     // TODO: handle errno properly
     set_errno(env, 0);
 
-    log!("TODO: signal({:?}, {:?})", signum, handler);
+    // 游戏自带的崩溃统计启动时装六个信号处理函数。这里不投递信号,没有影响;打成 TODO 会落在玩家日志末尾,
+    // 看着像闪退原因。
+    log_dbg!("TODO: signal({:?}, {:?})", signum, handler);
     Ptr::null()
 }
 

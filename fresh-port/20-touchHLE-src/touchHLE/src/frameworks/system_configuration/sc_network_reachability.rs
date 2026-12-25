@@ -62,7 +62,7 @@ fn SCNetworkReachabilityCreateWithName(
         Box::new(SCNetworkReachabilityHostObject { address: None }), // TODO
         &mut env.mem,
     );
-    log!(
+    log_dbg!(
         "TODO: SCNetworkReachabilityCreateWithName({:?}, {:?} {:?}) -> {:?}",
         allocator,
         name,
@@ -136,7 +136,7 @@ fn SCNetworkReachabilityGetFlags(
             return true;
         }
     }
-    log!(
+    log_dbg!(
         "TODO: SCNetworkReachabilityGetFlags({:?}, {:?}) -> false",
         target,
         flags
@@ -156,7 +156,7 @@ fn SCNetworkReachabilitySetCallback(
         env.objc
             .get_known_class("_touchHLE_SCNetworkReachability", &mut env.mem)
     );
-    log!(
+    log_dbg!(
         "TODO: SCNetworkReachabilitySetCallback({:?}, {:?}, {:?}) -> FALSE",
         target,
         callout,

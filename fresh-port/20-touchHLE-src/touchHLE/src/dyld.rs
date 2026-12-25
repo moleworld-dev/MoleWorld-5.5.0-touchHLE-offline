@@ -551,8 +551,9 @@ impl Dyld {
         // makes the log output much less spammy.
         // [扫描修 2026-09-15] F10-4:一轮启动这里 135 行 + 下面 non-lazy 132 行(同一批 CFNetwork/UTType/
         // MPMoviePlayer 通知/NSHTTPCookie* 等未实现常量,各打一行)占整份日志 40%,把真正的告警冲到中间。
-        // 逐条(带地址)降为 log_dbg!,每个二进制末尾各汇总一行「个数 + 排好序的符号名清单」,
-        // 排查缺失符号时仍能直接看到名字。
+        // 逐条(带地址)降为 log_dbg!,每个二进制末尾只汇总一行个数。
+        // [2026-12-24 第二十轮] 汇总行里原来还带着符号名清单,两行各三千多字,占玩家日志一半,终端里是满屏的符号。
+        // 主程序永远是同一个,名单不会因人而异,也降为 log_dbg!。
         let mut unhandled_relocation_names: Vec<&str> = unhandled_relocations.keys().copied().collect();
         unhandled_relocation_names.sort_unstable();
         for (name, addrs) in unhandled_relocations {
@@ -569,11 +570,11 @@ impl Dyld {
         }
         if !unhandled_relocation_names.is_empty() {
             log!(
-                "Warning: {} unhandled external relocations in {:?} (addresses: enable log_dbg for touchHLE::dyld): {:?}",
+                "Note: {} external symbols in {:?} are not implemented (names: enable log_dbg for touchHLE::dyld)",
                 unhandled_relocation_names.len(),
                 bin.name,
-                unhandled_relocation_names
             );
+            log_dbg!("{:?}", unhandled_relocation_names);
         }
 
         let Some(ptrs) = bin.get_section(SectionType::NonLazySymbolPointers) else {
@@ -638,8 +639,8 @@ impl Dyld {
         if !unhandled_non_lazy_symbols.is_empty() {
             unhandled_non_lazy_symbols.sort_unstable();
             unhandled_non_lazy_symbols.dedup();
-            log!(
-                "Warning: {} unhandled non-lazy symbols in \"{}\" (addresses: enable log_dbg for touchHLE::dyld): {:?}",
+            log_dbg!(
+                "Warning: {} unhandled non-lazy symbols in \"{}\": {:?}",
                 unhandled_non_lazy_symbols.len(),
                 bin.name,
                 unhandled_non_lazy_symbols
