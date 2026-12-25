@@ -9846,20 +9846,22 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
         }
     }
 }
-/// [MoleWorld 宽屏适配·UI 4:3 虚拟化] MOLE_UI43=1 是否开启(winSize 返回 1024x768)。仅解析一次。
+/// [MoleWorld 宽屏适配·UI 4:3 虚拟化] MOLE_UI43=1 是否开启(winSize 返回 1024x768)。环境变量只解析一次。
 fn ui43_mode() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     // [同步 iOS 2026-09-16] 移植自 iOS 分支 c9ad2b6:桌面靠启动器 export MOLE_UI43=1;iOS 没有环境变量,
     // 宽屏(--fill-screen 算出的逻辑屏比 4:3 宽)时自动开。MOLE_UI43=0/1 仍可覆盖。
     // [2026-10-05 v0.0.8] 安卓同 iOS:入口已带 --fill-screen,也没有环境变量,宽屏时自动开(否则 UI 弹框贴左)。桌面默认值不变。
-    *S.get_or_init(|| {
-        std::env::var("MOLE_UI43")
-            .map(|v| v != "0")
-            .unwrap_or_else(|_| {
-                cfg!(any(target_os = "ios", target_os = "android"))
-                    && crate::window::is_widescreen()
-            })
-    })
+    match *FORCED.get_or_init(|| std::env::var("MOLE_UI43").ok().map(|v| v != "0")) {
+        Some(forced) => forced,
+        // [2026-12-24 第二十轮] 是否宽屏不缓存:手机、平板的逻辑屏在游戏读屏幕尺寸之前还会按画布重算(先竖后横、信箱窗口、
+        // 分屏里启动),而本函数从第一条消息起就被粗筛调用;以前那时算一次就定死,之后逻辑屏变宽,弹框会整局贴左。
+        None => {
+            (cfg!(any(target_os = "ios", target_os = "android"))
+                || crate::window::test_canvas_active())
+                && crate::window::is_widescreen()
+        }
+    }
 }
 
 /// [扫描修 2026-09-15] F9-4/F9-8 取游戏本地化文案:[[NSBundle mainBundle] localizedStringForKey:key value:@"" table:nil]

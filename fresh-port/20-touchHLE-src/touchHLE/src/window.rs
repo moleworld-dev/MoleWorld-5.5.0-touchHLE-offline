@@ -1446,6 +1446,20 @@ impl Window {
         window.internal_gl_ins = Some(gl_ins);
         // [2026-10-24] 起拖阈值要等 GL 视图建好再算:iOS 上建窗后、GL 上下文创建前 SDL_GL_GetDrawableSize 返回的是【点】
         // (iPhone 17 Pro 为 874×402),按像素 DPI 一除阈值被放大 3 倍、一律截到上限 24 点;此时才是原生像素(2622×1206)。
+        // [2026-12-24 第二十轮] 安卓:画布落定(最多等 1 秒)再定起拖阈值和逻辑屏、画启动图。尺寸由界面线程即时更新,
+        // 这里只等,不取事件。
+        #[cfg(target_os = "android")]
+        {
+            let started = Instant::now();
+            while window.canvas_in_transition() && started.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            log!(
+                "[MOLE-RES] 画布落定,等了 {}ms:{:?}",
+                started.elapsed().as_millis(),
+                window.drawable_size()
+            );
+        }
         window.refresh_touch_drag_slop();
         window.fit_logical_screen_to_canvas();
 
@@ -3325,10 +3339,29 @@ impl Window {
         );
     }
 
+    /// 安卓:画布还在途中——整块屏还没转到横屏,或已经横过来但系统栏还没收(只差状态栏、导航栏那一条)。
+    /// 比 4:3 还方的屏幕怎么转都按 4:3 算,竖着也不用等。
+    #[cfg(target_os = "android")]
+    fn canvas_in_transition(&self) -> bool {
+        let Ok(db) = self.video_ctx.display_bounds(0) else {
+            return false;
+        };
+        let (long, short) = (
+            db.width().max(db.height()) as f32,
+            db.width().min(db.height()) as f32,
+        );
+        let (dw, dh) = self.window.drawable_size();
+        let (w, h) = (dw as f32, dh as f32);
+        let turning = h > w && w >= short * 0.97 && h >= long * 0.85 && long * 3.0 > short * 4.0;
+        let bars = w >= h && w >= long * 0.85 && h >= short * 0.80 && h < short * 0.97;
+        turning || bars
+    }
+
     /// [2026-12-24 第二十轮] 手机、平板自动铺屏:逻辑屏按画布(系统实际给这个应用的大小)的比例算,而不是按整块物理屏。
     /// 两者不一致的情形:系统让开刘海、安卓大屏把横屏应用放进信箱窗口、分屏或小窗里启动、先建竖屏画布再转横。
-    /// 建窗后调一次,游戏读到屏幕尺寸之前画布再变就再调;读过之后布局已定,只由 [Self::viewport] 等比居中补边。
-    fn fit_logical_screen_to_canvas(&self) {
+    /// 建窗后调一次,游戏读到屏幕尺寸之前画布再变就再调;读过之后布局已定,先由 [Self::viewport] 等比居中补边,
+    /// 差得多再由 mole_reflow 找空闲时机重建场景。
+    pub fn fit_logical_screen_to_canvas(&self) {
         if !system_sized_canvas()
             || !fill_screen_requested()
             || guest_portrait_override().is_some()
