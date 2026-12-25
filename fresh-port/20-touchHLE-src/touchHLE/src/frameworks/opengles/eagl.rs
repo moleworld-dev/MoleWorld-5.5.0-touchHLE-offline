@@ -68,8 +68,18 @@ pub(super) struct EAGLContextHostObject {
     fps_counter: Option<FpsCounter>,
     next_frame_due: Option<Instant>,
     pub mapped_buffers: HashMap<GLuint, (MutPtr<GLvoid>, *mut GLvoid)>,
+    present_texture: Option<PresentTexture>,
 }
 impl HostObject for EAGLContextHostObject {}
+
+/// [2026-12-24 省电] 直接上屏时画到窗口上的那张纹理,尺寸不变就一直用同一张:原来每帧新建、删除一张整屏纹理,驱动每次都要
+/// 重新分配、回收几兆显存。纹理名只在创建它的图形上下文里有效,所以跟着上下文存。
+#[derive(Clone, Copy)]
+struct PresentTexture {
+    name: GLuint,
+    width: GLsizei,
+    height: GLsizei,
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -84,6 +94,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         fps_counter: None,
         next_frame_due: None,
         mapped_buffers: HashMap::new(),
+        present_texture: None,
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
 }
@@ -566,6 +577,16 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
     // [MoleWorld iOS] 窗口真实默认 framebuffer(桌面/安卓=0),传给 present_frame 绑定。
     let window_default_fbo = env.window.as_ref().unwrap().default_framebuffer();
 
+    let context = env
+        .framework_state
+        .opengles
+        .current_ctx_for_thread(env.current_thread)
+        .unwrap();
+    let old_texture = env
+        .objc
+        .borrow::<EAGLContextHostObject>(context)
+        .present_texture;
+
     let gles_ctx = super::get_thread_context(
         &mut env.framework_state.opengles,
         &mut env.objc,
@@ -577,7 +598,7 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
 
     // We can't directly copy the content of the renderbuffer to the default
     // framebuffer (the window), but if we attach it to a framebuffer object, we
-    // can use glCopyTexImage2D() to copy it to a texture, which we can then
+    // can use glCopyTexSubImage2D() to copy it to a texture, which we can then
     // draw to the default framebuffer via a textured quad, which can be
     // rotated, scaled or letterboxed as appropriate.
 
@@ -600,40 +621,55 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
         renderbuffer,
     );
 
-    // Create a texture with a copy of the pixels in the framebuffer
-    let mut texture: GLuint = 0;
-    gles.GenTextures(1, &mut texture);
-    gles.BindTexture(gles11::TEXTURE_2D, texture);
-    gles.CopyTexImage2D(
-        gles11::TEXTURE_2D,
-        0,
-        gles11::RGB as _,
-        0,
-        0,
-        width,
-        height,
-        0,
-    );
-    // The texture will not have any mip levels so we must ensure the filter
-    // does not use them, else rendering will fail.
-    gles.TexParameteri(
-        gles11::TEXTURE_2D,
-        gles11::TEXTURE_MIN_FILTER,
-        gles11::LINEAR as _,
-    );
-    // 不带旋转时坐标都在 0~1,夹住边缘;带旋转时坐标会越界,必须保持默认的重复(见 present_frame)。
+    // Copy the pixels in the framebuffer to the texture
+    // 尺寸没变、纹理也还在才接着用。万一被删掉了就重建,否则会一直黑到下次改尺寸。
+    let reusable = old_texture.filter(|t| {
+        (t.width, t.height) == (width, height) && gles.IsTexture(t.name) == gles11::TRUE
+    });
+    let texture = if let Some(texture) = reusable {
+        gles.BindTexture(gles11::TEXTURE_2D, texture.name);
+        gles.CopyTexSubImage2D(gles11::TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+        texture
+    } else {
+        if let Some(old_texture) = old_texture {
+            gles.DeleteTextures(1, &old_texture.name);
+        }
+        let mut name: GLuint = 0;
+        gles.GenTextures(1, &mut name);
+        gles.BindTexture(gles11::TEXTURE_2D, name);
+        gles.CopyTexImage2D(
+            gles11::TEXTURE_2D,
+            0,
+            gles11::RGB as _,
+            0,
+            0,
+            width,
+            height,
+            0,
+        );
+        // The texture will not have any mip levels so we must ensure the filter
+        // does not use them, else rendering will fail.
+        gles.TexParameteri(
+            gles11::TEXTURE_2D,
+            gles11::TEXTURE_MIN_FILTER,
+            gles11::LINEAR as _,
+        );
+        PresentTexture {
+            name,
+            width,
+            height,
+        }
+    };
+    // 不带旋转时坐标都在 0~1,夹住边缘;带旋转时坐标会越界,必须重复(见 present_frame)。窗口会转,每帧按当时的设。
     #[cfg(not(target_os = "ios"))]
-    if rotation_matrix == Matrix::<2>::identity() {
-        gles.TexParameteri(
-            gles11::TEXTURE_2D,
-            gles11::TEXTURE_WRAP_S,
-            gles11::CLAMP_TO_EDGE as _,
-        );
-        gles.TexParameteri(
-            gles11::TEXTURE_2D,
-            gles11::TEXTURE_WRAP_T,
-            gles11::CLAMP_TO_EDGE as _,
-        );
+    {
+        let wrap = if rotation_matrix == Matrix::<2>::identity() {
+            gles11::CLAMP_TO_EDGE
+        } else {
+            gles11::REPEAT
+        };
+        gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_S, wrap as _);
+        gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_T, wrap as _);
     }
     // [MoleWorld iOS 黑屏根治] 这条是【游戏真机主呈现路径】(EAGL fast path):把屏幕大小
     // 的游戏 renderbuffer CopyTexImage2D 成一张纹理再画到屏幕。该纹理是 NPOT(960×640/
@@ -736,9 +772,6 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
     log_once!("[appframe] 首次 EAGL present_renderbuffer → present_frame(app 自身渲染首帧;已绑默认 VAO 的 EAGL 上下文)");
     present_frame(gles, viewport, full_size, rotation_matrix, virtual_cursor_visible_at, window_default_fbo);
 
-    // Clean up the texture
-    gles.DeleteTextures(1, &texture);
-
     // Restore all the state saved before rendering
     for (&is_enabled, info) in old_arrays.iter().zip(gles1_on_gl2::ARRAYS.iter()) {
         match is_enabled {
@@ -815,6 +848,11 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
     gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, old_framebuffer);
 
     // { let err = gles.GetError(); if err != 0 { panic!("{:#x}", err); } }
+
+    std::mem::drop(gles_boxed);
+    env.objc
+        .borrow_mut::<EAGLContextHostObject>(context)
+        .present_texture = Some(texture);
 }
 
 /// 合成器要重新出画面(弹窗、输入框盖上来)而上一帧是直接上屏的:图层里没有那一帧的像素,先从游戏的渲染缓冲
