@@ -41,6 +41,8 @@ pub(super) struct State {
     /// [2026-10-06 第十轮 R10-A2] 上一趟浮层合成画完时浮层状态的签名(见 overlay_signature)。没变就不再重画、
     /// 不再读回上传,快路径继续叠加已有的浮层纹理;停止叠加时清空,浮层再出现时必定重画。
     overlay_signature: Option<u64>,
+    /// 刚经过整屏合成,屏幕上那层浮层已经作废,下次直接上屏前要先补画一遍。
+    overlay_stale: bool,
 }
 
 /// [2026-10-06 第十轮 R10-A2] 只画「找全屏层时被跳过的小浮层」的一趟合成:targets 是那几个浮层,
@@ -148,10 +150,9 @@ fn overlay_signature(objc: &ObjC, targets: &[id], canvas: (u32, u32)) -> Option<
 }
 
 fn set_fastpath_overlay_inactive(env: &mut Environment) {
-    env.framework_state
-        .core_animation
-        .composition
-        .overlay_signature = None;
+    let state = &mut env.framework_state.core_animation.composition;
+    state.overlay_signature = None;
+    state.overlay_stale = true;
     crate::frameworks::opengles::set_fastpath_overlay_inactive();
 }
 
@@ -227,6 +228,10 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
             .get_or_insert_with(FpsCounter::start)
             .count_frame(format_args!("Core Animation compositor"));
     }
+
+    // 刚从整屏合成切回直接上屏(输完字、收起键盘):浮层还没画好,不等下一个 1/60 秒,否则先出的那一帧没有搜索框。
+    let state = &mut env.framework_state.core_animation.composition;
+    let force = force || (overlay_pass.is_some() && std::mem::take(&mut state.overlay_stale));
 
     let now = Instant::now();
     let interval = 1.0 / 60.0; // 60Hz
