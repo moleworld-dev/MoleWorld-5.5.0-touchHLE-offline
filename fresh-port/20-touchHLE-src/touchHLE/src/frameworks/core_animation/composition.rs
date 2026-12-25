@@ -639,11 +639,11 @@ unsafe fn composite_layer_recursive(
             // The pixels are always RGBA, but if the layer is opaque then the
             // alpha channel is meant to be ignored. glTexImage2D() has no
             // option to ignore it, so let's manually set them to 255.
+            // [2026-12-24 省电] 按整个像素处理,编译器能用上向量指令;整屏逐字节写要慢几倍。
             if original_host_obj.opaque {
-                let mut i = 3;
-                while i < pixels.len() {
-                    pixels[i] = 255;
-                    i += 4;
+                for pixel in pixels.chunks_exact_mut(4) {
+                    let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+                    pixel.copy_from_slice(&(value | 0xff00_0000).to_le_bytes());
                 }
             }
 
