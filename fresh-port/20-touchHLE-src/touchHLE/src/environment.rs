@@ -1624,6 +1624,26 @@ impl Environment {
         self.yield_thread(ThreadBlock::WaitingForDebugger(reason));
     }
 
+    /// 宿主函数执行完后,下一条要跑的是不是桩里紧跟在 SVC 后面的那条 `bx lr`。
+    ///
+    /// 是的话由 [Self::handle_cpu_state] 直接跳回 LR,效果与让 CPU 执行它完全一样。这样下次进
+    /// CPU 后端就从返回地址开始,不必先为这一条指令多查一次代码块、多走一趟分发器。宿主函数
+    /// 自己改过 PC(`longjmp`)时 PC 对不上,照旧;单步执行(`remaining_ticks` 为空)时也照旧,
+    /// 调试器仍然停得到这条指令上。
+    ///
+    /// x86_64 的即时编译也照旧:那边有返回栈,桩里的 `bx lr` 和它的返回地址都能直接命中,抢先跳回去反而
+    /// 每次都要查代码块表。
+    #[inline(always)]
+    fn is_at_stub_ret(&self, svc_pc: u32) -> bool {
+        if cfg!(all(target_arch = "x86_64", not(feature = "cpu_interpreter"))) {
+            return false;
+        }
+        let next_instruction: mem::ConstPtr<u32> = mem::Ptr::from_bits(svc_pc + 4);
+        self.remaining_ticks.is_some()
+            && self.cpu.regs()[cpu::Cpu::PC] == next_instruction.to_bits()
+            && self.mem.read(next_instruction) == dyld::encode_a32_ret()
+    }
+
     #[inline(always)]
     /// Respond to the new CPU state (do nothing, execute an SVC or enter
     /// debugging) and decide what to do next.
@@ -1663,7 +1683,9 @@ impl Environment {
                             }
                             // On entry_size 4 return here since there's
                             // no space to add a ret after the svc call
-                            if svc & dyld::Dyld::SVC_LAZY_LINK_RET_FLAG != 0 {
+                            if svc & dyld::Dyld::SVC_LAZY_LINK_RET_FLAG != 0
+                                || self.is_at_stub_ret(svc_pc)
+                            {
                                 let lr = self.cpu.regs()[cpu::Cpu::LR];
                                 self.cpu.branch(GuestFunction::from_addr_with_thumb_bit(lr));
                             }
