@@ -35,6 +35,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 
@@ -212,6 +213,7 @@ public class MainActivity extends SDLActivity {
         noteLastExit();
         super.onCreate(savedInstanceState);
         extendIntoCutout();
+        stayBelowCaption();
         reportOtherAudio();
         // targetSdk 31 的应用在安卓 13+ 上,系统会在建第一个通知渠道时弹「是否允许通知」(应用在前台时)。
         ensureNotificationChannel(this);
@@ -231,6 +233,20 @@ public class MainActivity extends SDLActivity {
                 ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         getWindow().setAttributes(lp);
+    }
+
+    /**
+     * [2026-12-25] 平板的自由小窗、桌面模式:系统画的标题栏压在窗口最上面,全屏画面会伸到它底下,头像和金币只剩半截。
+     * 有标题栏时画面让到它下面;整屏、分屏没有标题栏,高度是 0。
+     */
+    private void stayBelowCaption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || mLayout == null) {
+            return;
+        }
+        mLayout.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(0, insets.getInsets(WindowInsets.Type.captionBar()).top, 0, 0);
+            return v.onApplyWindowInsets(insets);
+        });
     }
 
     // ───── [2026-12-24 第二十轮] 拍照进系统相册 ─────
