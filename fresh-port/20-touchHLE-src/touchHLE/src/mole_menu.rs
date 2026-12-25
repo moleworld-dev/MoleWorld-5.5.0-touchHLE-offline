@@ -976,8 +976,9 @@ fn build(env: &mut Environment, fade: bool) {
     };
     () = msg![env; container setCenter:center];
 
+    // [2026-12-24 第二十轮] alloc 的那份引用归 MENU,remove_container 里配对释放。原来这里又多加了一次,
+    // 菜单每开一次、数字键盘每按一下,就把整页一百来个标签连同绘图缓冲漏掉。
     () = msg![env; window addSubview:container];
-    retain(env, container);
 
     if fade {
         // Fade the menu in via the (now-restored) legacy UIView animation block.
