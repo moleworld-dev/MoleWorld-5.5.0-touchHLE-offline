@@ -57,7 +57,8 @@ rm -f "$STUB" "$STUBC"
 #    ios_entry() 读 <bundle>/MoleWorld.ipa,BundleData 直接就地解 zip。
 rm -rf _game_stage && mkdir -p _game_stage/Payload
 cp -R "$GAME_APP" "_game_stage/Payload/MoleWorld.app"
-find "_game_stage/Payload/MoleWorld.app" \( -name "*.decoded.plist" -o -name ".DS_Store" \) -delete || true
+# 本机的游戏目录里可能放着逆向数据库等文件,一起打进去玩家要多下几十兆
+find "_game_stage/Payload/MoleWorld.app" \( -name "*.decoded.plist" -o -name ".DS_Store" -o -name "*.i64" -o -name "*.bak" -o -name "*.orig" -o -name "hs_err_pid*.log" \) -delete || true
 ( cd _game_stage && zip -r -X -0 -q "$TOUCHHLE_DIR/$APP/MoleWorld.ipa" Payload )
 rm -rf _game_stage
 
