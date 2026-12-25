@@ -8741,6 +8741,8 @@ fn wants_impl<const EVER: bool>(class: &str, sel: &str) -> bool {
             | "sendPacket:commandId:"
             // [2026-10-07 第十一轮 R11-P1-1] 摆放中又来一次放置(孤儿精灵)只读诊断,见 porter_reattach_diag
             | "attachObjectWithHouseLevel:data:"
+            // [2026-12-24 第二十轮] 旧档里多出来的矿洞、占卜屋可以拆(见 intercept 同名臂)
+            | "destroyable"
             // [2026-09-16 黄金岛审查修 I9-01] 岛上吞掉原版重发队列的入队(接收者 NewSceneNetworkBuffer 不在 CLASSES,
             //   不加进 SELS 这条臂就是死代码)
             | "pushOneObjectIn:withCommandId:andSendFlag:"
@@ -11501,6 +11503,49 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             log!("[占卜] 奖池已取到,忽略 8 秒超时回调的 {}", sel);
             return true;
         }
+    }
+    // [2026-12-24 第二十轮] 以前的版本里,占卜超时会把「搬动」变成「新建」(见 DIVINE_LIST_OK),多出来的那座矿洞、占卜屋已经写进
+    // 存档。它们只许有一座,原版既不让收(-[EditMenuLayer attach:…] 0x4cd86)也不让拆(-[EditMenuLayer onButtonDeleteSelected:]
+    // 0x5177a),就永远占着地。同一种有两座以上时让删除按钮照原版的流程走(先弹「确定要拆掉」),拆到只剩一座就和原来一样。
+    if sel == "destroyable" && env.cpu.regs()[14] & !1u32 == 0x5177a {
+        let saved: [u32; 4] = env.cpu.regs()[0..4].try_into().unwrap();
+        let data: id = Ptr::from_bits(saved[0]);
+        let mut extra = false;
+        if data != nil {
+            let s = crate::mole_dev::sel(env, "limit_count");
+            let limit: i32 = msg_send(env, (data, s));
+            if limit == 1 {
+                let s = crate::mole_dev::sel(env, "objectId");
+                let oid: i32 = msg_send(env, (data, s));
+                let om = crate::mole_dev::singleton(env, "ObjectManager", "sharedManager");
+                let s = crate::mole_dev::sel(env, "objectCount:type:");
+                let count: i32 = msg_send(env, (om, s, oid, 2i32));
+                extra = count >= 2;
+                if extra {
+                    log!("[摆放] 只许有一座的建筑 {} 有 {} 座,可以拆掉多出来的", oid, count);
+                }
+            }
+        }
+        env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+        if extra {
+            env.cpu.regs_mut()[0] = 1;
+        }
+        return extra;
+    }
+    // 拆掉它时头上的图标牌要一起摘。牌子直接挂在村庄层上(-[GameRoomFlag initWithObjectTarget:…] 0xdba6e),不跟着建筑走;原版能拆的
+    // 建筑都没有牌子,-[Porter removeEditObject]@0x2f324、-[Building reset] 都不管它,会悬在空地上直到重进村。
+    // 0x2f3fa 是那里唯一一次 unsetTiles 的返回地址(已经点过确定,建筑还完整)。removeFunctionIcon@0xda7b8 可能又挂回游戏牌,所以排在前面。
+    if class == "Building" && sel == "unsetTiles" && env.cpu.regs()[14] & !1u32 == 0x2f3fa {
+        let saved: [u32; 4] = env.cpu.regs()[0..4].try_into().unwrap();
+        let state: id = Ptr::from_bits(peek_ivar(env, saved[0], 0xb03f78).unwrap_or(0));
+        if state != nil {
+            for name in ["removeFunctionIcon", "removeGameIcon"] {
+                let s = crate::mole_dev::sel(env, name);
+                let _: () = msg_send(env, (state, s));
+            }
+        }
+        env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+        return false;
     }
     // [2026-12-24 第二十轮] 活动公告板领奖(或点确定)后活动中心关不掉、中间一片空白:-[ActivityBulletinLayer closeActionCenter]
     // @0x3a8c78 先用 detach(0x3a8c8c)把自己移出父节点——那是唯一的持有者,当场析构清零——再读 selector_/target_(0x3a8cb4 起)
