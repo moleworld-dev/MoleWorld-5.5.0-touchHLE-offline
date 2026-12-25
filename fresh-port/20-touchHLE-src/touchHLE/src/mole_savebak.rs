@@ -157,6 +157,9 @@ pub fn before_replace(target: &Path) {
         return;
     };
     let dir = sandbox.join(BAK_DIR);
+    if crate::fs::has_same_content(&dir.join(name), &cur) {
+        return; // 备份已经是这一份,不用重写
+    }
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log!("[SAVEBAK] 建备份目录 {:?} 失败:{}", dir, e);
         return;

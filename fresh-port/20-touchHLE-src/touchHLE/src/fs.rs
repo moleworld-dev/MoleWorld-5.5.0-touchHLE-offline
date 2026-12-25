@@ -126,6 +126,12 @@ pub(crate) fn write_tmp_durable(path: &std::path::Path, data: &[u8]) -> std::io:
     sync_before_rename(&f)
 }
 
+/// 宿主文件 `path` 的内容是不是已经和 `data` 一模一样。
+pub(crate) fn has_same_content(path: &std::path::Path, data: &[u8]) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.len() == data.len() as u64)
+        && fs::read(path).is_ok_and(|on_disk| on_disk == data)
+}
+
 const ATOMIC_WRITE_TMP_SUFFIX: &str = ".touchhle-tmp";
 
 /// The actual location of a file outside the virtual filesystem, e.g. a host
@@ -1169,6 +1175,19 @@ impl Fs {
                 (dir_host_path.join(&file_name), true)
             }
         };
+
+        // [2026-12-24 省电] 内容没变就不重写,只把修改时间改到现在(mole_reflow 靠它确认存过盘)。每次存档都会把偏好设置
+        // 原样再写一遍,岛上每次落盘的 8 份侧档多半只变一两份,而每写一份都要在主线程上等数据落盘。
+        if !need_new_node && has_same_content(&target_host_path, data) {
+            let touched = File::options()
+                .write(true)
+                .open(&target_host_path)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+            if touched.is_ok() {
+                crate::mole_savebak::before_replace(&target_host_path);
+                return Ok(());
+            }
+        }
 
         let tmp_host_path =
             target_host_path.with_file_name(format!(".{}{}", file_name, ATOMIC_WRITE_TMP_SUFFIX));
