@@ -48,6 +48,14 @@ impl IMP {
     pub fn guest_null() -> IMP {
         IMP::Guest(GuestIMP::from_addr_with_thumb_bit(0))
     }
+
+    /// 只给消息派发缓存用。`Clone` 对宿主方法有意不实现(防止把宿主实现当函数指针交给游戏),引擎内部传引用没有这个问题。
+    pub(super) fn by_ref(&self) -> IMP {
+        match self {
+            IMP::Guest(guest_imp) => IMP::Guest(*guest_imp),
+            IMP::Host(host_imp) => IMP::Host(*host_imp),
+        }
+    }
 }
 
 impl GuestArg for IMP {

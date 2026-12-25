@@ -173,6 +173,134 @@ pub(super) struct ThreadInitializer {
     waiters: u32,
 }
 
+/// [2026-12-24 第二十轮] 消息派发缓存:(类, 选择子) → 方法实现。
+///
+/// 游戏每帧约 16000 条消息,原来每一条都要查三四次对象表、在客体内存里找选择子字符串的结尾并校验 UTF-8、
+/// 过一遍钩子粗筛的上百次字符串比较,再沿父类链逐级查方法表——采样里占主线程 12% 左右,换来的结论却总是一样的。
+/// 这里把结论记下来。真正会变的只有两样:方法表(加载分类、class_replaceMethod,改动处调 [MessageCache::clear]),
+/// 和看开关的钩子(只有上界为假、也就是无论如何都不会被拦的消息才跳过钩子,见 mole_cheats::intercept_ever_wants)。
+/// 类对象从不释放,地址不会被别的类复用。伪造类、未实现的类和找不到方法的情况不进缓存,照旧走完整流程。
+#[derive(Default)]
+pub(super) struct MessageCache(rustc_hash::FxHashMap<(u32, u32), CachedMessage>);
+
+struct CachedMessage {
+    imp: IMP,
+    /// 钩子永远不会碰这条消息。
+    never_hooked: bool,
+    /// 不必再查 `+initialize`:接收者是实例,或者是已经初始化完的类。
+    initialized: bool,
+}
+impl CachedMessage {
+    fn by_ref(&self) -> Self {
+        CachedMessage {
+            imp: self.imp.by_ref(),
+            ..*self
+        }
+    }
+}
+
+impl MessageCache {
+    /// 类指针按 4 字节对齐,最低位空着,用来区分 super 调用(从父类开始找方法)。
+    fn key(class: Class, selector: SEL, is_super: bool) -> (u32, u32) {
+        (class.to_bits() | is_super as u32, selector.to_bits())
+    }
+    fn get(&self, key: (u32, u32)) -> Option<CachedMessage> {
+        self.0.get(&key).map(CachedMessage::by_ref)
+    }
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// 把一次派发的结论记进 [MessageCache]。
+fn remember_message(
+    env: &mut Environment,
+    receiver: id,
+    orig_class: Class,
+    selector: SEL,
+    is_super: bool,
+    imp: &IMP,
+) {
+    let class_name = env.objc.get_class_name(orig_class);
+    let sel_str = selector.as_str(&env.mem);
+    let never_hooked = !crate::mole_cheats::intercept_ever_wants(class_name, sel_str)
+        && !has_inline_hook(class_name, sel_str);
+    let receiver_class: Option<&super::ClassHostObject> = env
+        .objc
+        .get_host_object(receiver)
+        .and_then(|o| o.as_any().downcast_ref());
+    let initialized = match receiver_class {
+        None => true,
+        // super 调用的接收者可能是各个子类,不能替它们下结论。
+        Some(class) => {
+            !is_super
+                && !class.is_metaclass
+                && class.is_initialized == InitializationStatus::Initialized
+        }
+    };
+    env.objc.message_cache.0.insert(
+        MessageCache::key(orig_class, selector, is_super),
+        CachedMessage {
+            imp: imp.by_ref(),
+            never_hooked,
+            initialized,
+        },
+    );
+}
+
+/// 自检(MOLE_MSGCACHE_CHECK=1):每次用缓存时照完整流程再算一遍,对不上就写日志。
+fn message_cache_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MOLE_MSGCACHE_CHECK").is_ok_and(|v| v == "1"))
+}
+
+#[cold]
+fn check_cached_message(
+    env: &Environment,
+    orig_class: Class,
+    selector: SEL,
+    is_super: bool,
+    cached: &CachedMessage,
+) {
+    let class_name = env.objc.get_class_name(orig_class);
+    let sel_str = selector.as_str(&env.mem);
+    let missed_hook = cached.never_hooked
+        && (crate::mole_cheats::intercept_wants(class_name, sel_str)
+            || has_inline_hook(class_name, sel_str));
+    let mut class = orig_class;
+    if is_super {
+        class = env.objc.get_superclass(class);
+    }
+    let mut same_imp = false;
+    while class != nil {
+        let &super::ClassHostObject {
+            superclass,
+            ref methods,
+            ..
+        } = env.objc.borrow(class);
+        if let Some(imp) = methods.get(&selector) {
+            same_imp = match (imp, &cached.imp) {
+                (IMP::Host(a), IMP::Host(b)) => std::ptr::addr_eq(*a, *b),
+                (IMP::Guest(a), IMP::Guest(b)) => {
+                    a.addr_with_thumb_bit() == b.addr_with_thumb_bit()
+                }
+                _ => false,
+            };
+            break;
+        }
+        class = superclass;
+    }
+    if (missed_hook || !same_imp) && first_compat_warning("message-cache", class_name, sel_str) {
+        log!(
+            "[派发缓存] 自检不符:{} {}(漏拦 {},方法一致 {})",
+            class_name,
+            sel_str,
+            missed_hook,
+            same_imp
+        );
+    }
+}
+
 fn maybe_initialize_class(env: &mut Environment, receiver: id) {
     let class_host_object = match env.objc.get_host_object(receiver) {
         Some(o) => o,
@@ -311,6 +439,71 @@ fn maybe_initialize_class(env: &mut Environment, receiver: id) {
     }
 }
 
+/// [objc_msgSend_inner] 里按类名短路的几条特例。和 mole_cheats::intercept_ever_wants 一样只看类名和选择子,
+/// 用来判断一条消息能不能整段跳过钩子;在那边加特例必须同时登记到这里。
+fn has_inline_hook(class: &str, sel: &str) -> bool {
+    matches!(
+        (class, sel),
+        ("AvatarLayer", "showNetWorkError")
+            | ("IMCommonMgr", "checkUpdates:")
+            | ("LogoLayer", "shownewFunctionIntroductionLayer")
+            | ("NewStyleStoreMainLayer", "onBuyVIPGold:")
+            | ("MagicNumberView", "onButtonYesSelected:")
+            | ("GameData", "caribbeanData")
+            | (
+                "CaribbeanMainLayer",
+                "showLayerWithTarget:selector:" | "showNetWorkError"
+            )
+            | ("NetworkManager", "getCaribbeanStateInfo:")
+    )
+}
+
+/// 调用找到的方法实现;宿主方法先核对参数类型。
+fn call_imp(
+    env: &mut Environment,
+    imp: &IMP,
+    receiver: id,
+    selector: SEL,
+    message_type_info: Option<(TypeId, &'static str)>,
+    tolerate_type_mismatch: bool,
+) {
+    match imp {
+        IMP::Host(host_imp) => {
+            // TODO: do type checks when calling GuestIMPs too.
+            // That requires using Objective-C type strings,
+            // rather than Rust types, and should probably
+            // warn rather than panicking,
+            // because apps might rely on type punning.
+            if let Some((sent_type_id, sent_type_desc)) = message_type_info {
+                let (expected_type_id, expected_type_desc) = host_imp.type_info();
+                if sent_type_id != expected_type_id {
+                    let msg = format!(
+                        "\
+Type mismatch when sending message {} to {:?}!
+- Message has type: {:?} / {}
+- Method expects type: {:?} / {}",
+                        selector.as_str(&env.mem),
+                        receiver,
+                        sent_type_id,
+                        sent_type_desc,
+                        expected_type_id,
+                        expected_type_desc
+                    );
+                    if tolerate_type_mismatch {
+                        log!("Warning: {}", msg);
+                    } else {
+                        panic!("{}", msg);
+                    }
+                }
+            }
+            host_imp.call_from_guest(env)
+        }
+        // We can't create a new stack frame, because that would
+        // interfere with pass-through of stack arguments.
+        IMP::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
+    }
+}
+
 /// The core implementation of `objc_msgSend`, the main function of Objective-C.
 ///
 /// Note that while only two parameters (usually receiver and selector) are
@@ -385,7 +578,9 @@ fn objc_msgSend_inner(
     // (取不到类名的垃圾指针):离线移植里有些类方法被伪造成返回非 nil 哨兵,游戏又拿它当真对象发消息
     // (iOS 上在好友界面实测崩过)。下面的 get_class_name(作弊钩子粗筛、「does not respond」路径都会调)
     // 对这种类会 expect() panic「Could not get class name!」。当作发给 nil 处理:返回 0。
-    if env.objc.try_get_class_name(orig_class).is_none() {
+    let cache_key = MessageCache::key(orig_class, selector, super2.is_some());
+    let mut cached = env.objc.message_cache.get(cache_key);
+    if cached.is_none() && env.objc.try_get_class_name(orig_class).is_none() {
         log_dbg!(
             "[(receiver {:?} with unresolvable class {:?}) {}] -> treating as nil (no-op)",
             receiver,
@@ -419,7 +614,9 @@ fn objc_msgSend_inner(
     if cheats_on && crate::mole_cheats::intercept_fast(env, selector, message_type_info.is_some()) {
         return;
     }
-    if trace_on || cheats_on {
+    // 缓存里记着「永远不会被拦」的消息,下面的跟踪、钩子和特例整段跳过。
+    let hookable = trace_on || !cached.as_ref().is_some_and(|c| c.never_hooked);
+    if hookable && (trace_on || cheats_on) {
         // [MoleWorld P0-B] 先用借来的 &str(零分配)过粗筛:游戏每帧约 16000 条消息,99% 不命中任何
         // hook,直接 bail——不付出下面两次 to_string 堆分配,也不进 intercept 的长比较链(每条消息省
         // 2 次 malloc/free,显著降分配器压力/抖动)。只有命中白名单的少数消息才 to_string + 进 intercept。
@@ -481,7 +678,16 @@ fn objc_msgSend_inner(
     // earlier broad [SCENE]/[FLOW]/[COCOS]/[TOUCHDISP] tracing probes that ran a
     // selector.as_str + dozens of string compares on EVERY message were removed;
     // they were a major per-frame slowdown.)
-    if let Some(ho) = env.objc.get_host_object(orig_class) {
+    // [2026-12-24 第二十轮] 新增特例时,类名和选择子要同时登记到 [has_inline_hook],否则这里进不来。
+    let inline_hook = hookable
+        && has_inline_hook(
+            env.objc.get_class_name(orig_class),
+            selector.as_str(&env.mem),
+        );
+    if let Some(ho) = inline_hook
+        .then(|| env.objc.get_host_object(orig_class))
+        .flatten()
+    {
         if let Some(&super::ClassHostObject { ref name, .. }) =
             ho.as_any().downcast_ref::<super::ClassHostObject>()
         {
@@ -843,8 +1049,26 @@ fn objc_msgSend_inner(
     // [同步上游 v0.3.0 · 2026-10-02] 上游 c6f73adf:发 +load 时(msg_send_no_initialize)不得先触发 +initialize。
     // 我方钩子仍放在这之前、照常执行(+load 不在任何钩子白名单里,行为无变化);上游这里原有的
     // assert!(orig_class != nil) 由上面「isa 为 nil 当作发给 nil」的早返回取代,保持离线健壮性。
-    if !skip_initialize {
+    if hookable {
+        // 钩子里可能跑过客体代码,重新取一次。
+        cached = env.objc.message_cache.get(cache_key);
+    }
+    if !skip_initialize && !cached.as_ref().is_some_and(|c| c.initialized) {
         maybe_initialize_class(env, receiver);
+    }
+    if let Some(cached) = cached {
+        if message_cache_check() {
+            check_cached_message(env, orig_class, selector, super2.is_some(), &cached);
+        }
+        call_imp(
+            env,
+            &cached.imp,
+            receiver,
+            selector,
+            message_type_info,
+            tolerate_type_mismatch,
+        );
+        return;
     }
 
     // Traverse the chain of superclasses to find the method implementation.
@@ -924,41 +1148,16 @@ fn objc_msgSend_inner(
 
             if let Some(imp) = methods.get(&selector) {
                 log_dbg!("Found method on: {}", name);
-                match imp {
-                    IMP::Host(host_imp) => {
-                        // TODO: do type checks when calling GuestIMPs too.
-                        // That requires using Objective-C type strings,
-                        // rather than Rust types, and should probably
-                        // warn rather than panicking,
-                        // because apps might rely on type punning.
-                        if let Some((sent_type_id, sent_type_desc)) = message_type_info {
-                            let (expected_type_id, expected_type_desc) = host_imp.type_info();
-                            if sent_type_id != expected_type_id {
-                                let msg = format!(
-                                    "\
-Type mismatch when sending message {} to {:?}!
-- Message has type: {:?} / {}
-- Method expects type: {:?} / {}",
-                                    selector.as_str(&env.mem),
-                                    receiver,
-                                    sent_type_id,
-                                    sent_type_desc,
-                                    expected_type_id,
-                                    expected_type_desc
-                                );
-                                if tolerate_type_mismatch {
-                                    log!("Warning: {}", msg);
-                                } else {
-                                    panic!("{}", msg);
-                                }
-                            }
-                        }
-                        host_imp.call_from_guest(env)
-                    }
-                    // We can't create a new stack frame, because that would
-                    // interfere with pass-through of stack arguments.
-                    IMP::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
-                }
+                let imp = imp.by_ref();
+                remember_message(env, receiver, orig_class, selector, super2.is_some(), &imp);
+                call_imp(
+                    env,
+                    &imp,
+                    receiver,
+                    selector,
+                    message_type_info,
+                    tolerate_type_mismatch,
+                );
                 return;
             } else {
                 class = superclass;

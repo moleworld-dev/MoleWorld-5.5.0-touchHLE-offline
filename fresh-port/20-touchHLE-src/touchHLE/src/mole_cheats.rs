@@ -8627,10 +8627,25 @@ pub fn anim_render_should_skip(env: &mut Environment, receiver: id) -> bool {
 ///     "某模式开才生效"的裸 sel 钩子,也要照此同步门控,别漏进无条件 SELS(白付两次堆分配 + 长比较链);
 ///   · 集成的 mole_dev / mole_items / mole_activity 各自的 wants 在末尾 OR 进来,由各模块自己维护。
 ///   class-pinned 的 sel 不必进 SELS——它的 class 已在 CLASSES 里兜住。
+///   · [2026-12-24 第二十轮] 看开关、看状态的条件一律写成 `gate(|| …)`(见 wants_impl),派发缓存靠它判断「永远不会拦」。
 /// 当前列表 = 对 intercept 全函数体(1614+)穷举 grep `class ==` / `("X",` / 裸 `sel ==` / `(_,`
 /// + 对抗式复查(missed_classes=[])得出(2026-06 性能优化)。
 #[inline]
 pub fn intercept_wants(class: &str, sel: &str) -> bool {
+    wants_impl::<false>(class, sel)
+}
+
+/// [2026-12-24 第二十轮] 粗筛的上界:把所有开关都当成开着,问这条消息【有没有可能】进 [intercept]。为假 = 不管开关怎么变
+/// 都不会被拦,消息派发缓存(objc::messages 的 MessageCache)据此让它整段跳过钩子。结果只由类名和选择子决定。
+pub fn intercept_ever_wants(class: &str, sel: &str) -> bool {
+    wants_impl::<true>(class, sel)
+}
+
+/// ⚠️ 凡是看开关、看状态的条件都必须写成 `gate(|| 开关)`:EVER 为真时恒真。漏写的话,消息第一次派发时开关关着,
+/// 缓存就会认定它永远不用拦,之后再打开开关也不生效(MOLE_MSGCACHE_CHECK=1 会在日志里报出来)。
+#[inline]
+fn wants_impl<const EVER: bool>(class: &str, sel: &str) -> bool {
+    let gate = |on: fn() -> bool| EVER || on();
     matches!(
         class,
         "AsyncSocket"
@@ -8742,7 +8757,7 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
             //   loadObjectsDataByType: 据它选数据源→返回空→建设庄园/食材店空格。在岛上强制 10。
             | "curSceneId"
             // [扫描修 2026-09-15] F9-4/F9-8/F11-3/F12-10 新增钩子都绑定具体类,已由上面 CLASSES 兜住,SELS 无需新增
-    ) || (ui43_mode()
+    ) || (gate(ui43_mode)
         // [扫描修 2026-09-15] F10-2 受模式门控的 sel:intercept 里这几个臂本来就要求 ui43_mode()。以前无条件放行,
         //   默认启动器(未设 MOLE_UI43)下每帧几十次 winSize/addChild/onEnter 白白 to_string ×2 + 走完整条比较链。
         //   ui43_mode() 是 OnceLock,初始化后只是一次原子读,几乎零成本。
@@ -8762,21 +8777,21 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         // [2026-12-24 第二十轮] 宽屏:拍照相框列表的可见宽(见 photo_list_fit)。
         || (class == "CCTableView"
             && matches!(sel, "tableViewWithDataSource:size:" | "reloadData")
-            && ui43_mode())
+            && gate(ui43_mode))
         // [同步 iOS 2026-09-16] 启动第一屏竖屏 winSize 修正:不论是否开 UI43,只在缓存可能还是竖屏时放行(闩住后一次原子读)。
-        || (sel == "winSize" && WINSIZE_STALE.load(O))
+        || (sel == "winSize" && gate(|| WINSIZE_STALE.load(O)))
         // [2026-09-16] 宽屏宽版底图锚点对齐(不依赖 UI43;is_widescreen() 只读两个 OnceLock)。
-        || (sel == "addChild:z:tag:" && crate::window::is_widescreen())
+        || (sel == "addChild:z:tag:" && gate(crate::window::is_widescreen))
         // [2026-09-16] G-07 / A2-03+G-04 作弊开关新增臂的粗筛,按 F10-2「受开关门控的 sel」写法:只在对应开关开着时放行这几个选择子。
         //   没把 NewSceneQuest/DailyQuest/VipQuest/NewSceneShop/Bridge/Ladder/SpacialObject/YellowDuck、CutFruit/BugGame/Plow/WashRoomGame
         //   加进上面的 CLASSES:那样开关关着时,这些类的每条消息(地图对象每帧的 innerupdate:/visit、小游戏每帧的更新)也要 to_string 两次、
         //   走完整条比较链,还会被 mole_dev/mole_items/mole_activity 的子拦截看到,改变现有路由。门控写法下关着时只多几次原子读。
         //   臂本身仍按类名精确匹配(小游戏按调用点 LR 匹配),别的类的同名方法进来只会被放行。
         //   CLASSES 里的 FishingGame/MinerGame 原本只给已删掉的 getRewardCoin:/getRewardXp: 臂用,现在没有臂再用;保留是为了不改变消息路由。
-        || (FREE_QUEST.load(O) && sel == "shellsNeeded")
-        || (INSTANT_BUILD.load(O) && sel == "getBuildTime:")
-        || (NO_COOLDOWN.load(O) && sel == "getLastCooldownTime")
-        || (MINIGAME_REWARD.load(O) && matches!(sel, "gainCoin" | "gainXP"))
+        || (gate(|| FREE_QUEST.load(O)) && sel == "shellsNeeded")
+        || (gate(|| INSTANT_BUILD.load(O)) && sel == "getBuildTime:")
+        || (gate(|| NO_COOLDOWN.load(O)) && sel == "getLastCooldownTime")
+        || (gate(|| MINIGAME_REWARD.load(O)) && matches!(sel, "gainCoin" | "gainXP"))
         // [同步 iOS 2026-09-24] iOS 专属臂(intercept 里 #[cfg(target_os = "ios")] 那一块)的粗筛,照上面「受门控的 sel」写法:
         //   (FriendsVillageLayer, getFriendsInfo) 离线吞好友请求、裸 sel loadMapFromData: 离线记地图字典指针。桌面恒为假,
         //   消息路由与 main 完全一致;没把 FriendsVillageLayer 加进 CLASSES,免得它的每条消息都进 intercept 和三个子模块。
@@ -8790,28 +8805,28 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         || sel == "moleIslandFlushNow"
         // ── [K7] ──
         // [2026-09-24 第四轮 K7 N-D5-2] SceneMannager 不在 CLASSES:离岛过渡中才放行 loadMainVillageScene(每次回村一次)。
-        || (ISLAND_EXITING.load(O) && sel == "loadMainVillageScene")
+        || (gate(|| ISLAND_EXITING.load(O)) && sel == "loadMainVillageScene")
         // [2026-09-24 第四轮 K7 I1-02] 进岛加载期才放行 setIsChangeSceneButtonSelected:(中止善后臂,SceneMannager 不在 CLASSES)。
-        || (ISLAND_LOADING.load(O) && sel == "setIsChangeSceneButtonSelected:")
+        || (gate(|| ISLAND_LOADING.load(O)) && sel == "setIsChangeSceneButtonSelected:")
         // ── [K8] ──
         // [2026-09-24 第四轮 K8 N-D2-1] 进岛加载窗口吞掉打工归还的臂(ActorManager changeAvailableMolerForTask:)。按「受门控的 sel」
         //   写法:没把 ActorManager 加进 CLASSES(那样它每帧的消息都要 to_string 两次、走完整条比较链);岛外只多一次原子读。
-        || (ON_ISLAND.load(O) && sel == "changeAvailableMolerForTask:")
+        || (gate(|| ON_ISLAND.load(O)) && sel == "changeAvailableMolerForTask:")
         // ── [K11] ──
         // [2026-09-24 第四轮 K11 I2-01] 贝壳树离线应答是不绑类的裸 sel(intercept 里无条件接住,NetworkManager 不实现),
         //   按不变量必须放进粗筛;另外三臂挂在 GameData/NetworkManager 上,两类已在 CLASSES。SuperShellTree 不加进 CLASSES。
         || sel == "moleIslandShellTreeInfo"
         // ── [K13] ──
         // [2026-09-24 第四轮 K13 N-D2-3] 冷却归零覆盖宠物:(Animal, callAnimalSchedule:) 前置清 lastCoolDownTime(Animal 不进 CLASSES)。
-        || (NO_COOLDOWN.load(O) && sel == "callAnimalSchedule:")
+        || (gate(|| NO_COOLDOWN.load(O)) && sel == "callAnimalSchedule:")
         // [2026-09-24 第五轮补挖 M-M3-2] 冷却归零的两条帧内前置臂(GameRoomState / OutputHanlder innerupdate:),开关关着时零成本。
-        || (NO_COOLDOWN.load(O) && sel == "innerupdate:")
+        || (gate(|| NO_COOLDOWN.load(O)) && sel == "innerupdate:")
         // [2026-09-24 第四轮 K13 I4-04] 探险船三段时长:(DiscoveryShip, checkIsFixShipFinished/checkIsDiscoverFinished) 前置改 ivar
         //   (DiscoveryShip 不进 CLASSES;臂里还要求 ON_ISLAND)。
-        || ((NO_COOLDOWN.load(O) || INSTANT_BUILD.load(O))
+        || (gate(|| NO_COOLDOWN.load(O) || INSTANT_BUILD.load(O))
             && matches!(sel, "checkIsFixShipFinished" | "checkIsDiscoverFinished"))
         // [2026-09-24 第四轮 集成补漏] 岛上厕所小游戏前三名写入点置脏(WashRoomGame 不在 CLASSES,按门控 sel 写法)。
-        || (ON_ISLAND.load(O) && sel == "updateTop3Record")
+        || (gate(|| ON_ISLAND.load(O)) && sel == "updateTop3Record")
         // ── [第五轮 C] ──
         // [2026-09-25 第五轮遗留 C] 时间旅行拦岛的延迟提示:宿主自排的裸 sel(接收者 GameManager 已在 CLASSES,
         //   照 moleIslandFlushNow 再放一道,与 intercept 里不绑类的 `sel == "moleIslandTimeTravelNotice"` 臂对应)。
@@ -8825,9 +8840,9 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         || (class == "ActivityBulletinLayer" && sel == "closeActionCenter")
         // [2026-12-24 第二十轮] 宽版整屏底图按全彩载入(见 wide_bg_full_color)。
         || (class == "CCTexture2D"
-            && ((sel == "initWithImage:resolutionType:" && crate::window::is_widescreen())
+            && ((sel == "initWithImage:resolutionType:" && gate(crate::window::is_widescreen))
                 || (sel == "initWithData:pixelFormat:pixelsWide:pixelsHigh:contentSize:"
-                    && WIDE_BG_OLD_FORMAT.load(O) != u32::MAX)))
+                    && gate(|| WIDE_BG_OLD_FORMAT.load(O) != u32::MAX))))
         // [2026-11-07 第十九轮 R19-E-3] 小游戏期间 iOS 边缘系统手势延迟(见 mini_game_edge_gestures)。
         || (class == "MiniGameManager"
             && matches!(
@@ -8838,7 +8853,7 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
                     | "onGetDivineDataListFinished"
             ))
         // [扫描修 2026-09-15] 集成:新模块各自的粗筛(各模块保证只做字符串比较,足够廉价)。
-        || crate::mole_dev::wants(class, sel)
+        || (gate(crate::mole_dev::story_replay_on) && crate::mole_dev::wants(class, sel))
         || crate::mole_items::wants(class, sel)
         || crate::mole_activity::wants(class, sel)
 }

@@ -169,9 +169,14 @@ static STORY_REPLAY: AtomicBool = AtomicBool::new(false);
 /// curSection 就是 -[Story nextSection:] 在 0x113dc4 写入的参数,所以回放那一次推进的参数必然等于本值+1。
 static STORY_REPLAY_SECTION: AtomicI32 = AtomicI32::new(0);
 
-/// 见 mole_activity::wants。热路径:先读原子变量,平时恒为 false,不做字符串比较。
+/// 剧情回放保护是否开着(粗筛先看它,平时恒为 false,不做字符串比较)。
+pub fn story_replay_on() -> bool {
+    STORY_REPLAY.load(O)
+}
+
+/// 见 mole_activity::wants。只看类名和选择子,是否在回放由 [story_replay_on] 另判。
 pub fn wants(class_name: &str, sel_name: &str) -> bool {
-    STORY_REPLAY.load(O) && sel_name == "setNextStorySectionId:" && class_name == "UserInfoData"
+    sel_name == "setNextStorySectionId:" && class_name == "UserInfoData"
 }
 
 /// 见 mole_activity::intercept。
@@ -180,7 +185,7 @@ pub fn wants(class_name: &str, sel_name: &str) -> bool {
 /// 所以在回放期间只把「nextStep 那一个调用点」发来的这次 setter 吞掉(按 LR 精确匹配,其它调用者
 /// ——读档/存档/限时剧情等——一律放行),吞掉后立即清标志。这里不发任何宿主 msg_send,无需恢复寄存器。
 pub fn intercept(env: &mut Environment, class_name: &str, sel_name: &str) -> Option<bool> {
-    if !wants(class_name, sel_name) {
+    if !story_replay_on() || !wants(class_name, sel_name) {
         return None;
     }
     let lr = env.cpu.regs()[14] & !1u32;

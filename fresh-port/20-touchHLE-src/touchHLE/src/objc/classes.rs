@@ -1028,6 +1028,8 @@ impl ObjC {
                 *self.borrow_mut::<ClassHostObject>(class) = host_obj;
             }
         }
+        // 分类会覆盖已有方法:派发缓存作废。
+        self.message_cache.clear();
     }
 
     pub fn class_is_subclass_of(&self, class: Class, superclass: Class) -> bool {
@@ -1198,6 +1200,7 @@ pub(super) fn class_replaceMethod(
         );
         e.insert(imp);
         guest_method_signatures.insert(name, types_copy);
+        env.objc.message_cache.clear();
         return IMP::guest_null();
     }
     // TODO: use `method_setImplementation` once implemented
@@ -1218,6 +1221,7 @@ pub(super) fn class_replaceMethod(
         env.mem.free(types_copy.cast().cast_mut());
     }
     let existing = methods.insert(name, imp.clone()).unwrap();
+    env.objc.message_cache.clear();
     log_dbg!(
         "class_replaceMethod: existing {:?} replaced with {:?} for method {}",
         existing,

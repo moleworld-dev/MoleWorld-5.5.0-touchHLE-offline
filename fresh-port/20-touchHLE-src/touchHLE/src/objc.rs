@@ -91,6 +91,9 @@ pub struct ObjC {
     /// channel is needed.
     message_type_info: Option<(std::any::TypeId, &'static str)>,
 
+    /// 消息派发缓存,见 [messages::MessageCache]。
+    message_cache: messages::MessageCache,
+
     /// Objects whose `dealloc` is currently running, and whether their memory
     /// should be freed once it returns. See [ObjC::begin_dealloc].
     deallocating: Vec<(id, bool)>,
@@ -105,6 +108,7 @@ impl ObjC {
             sync_mutexes: FxHashMap::default(),
             initializer_threads: FxHashMap::default(),
             message_type_info: None,
+            message_cache: Default::default(),
             deallocating: Vec::new(),
         }
     }
