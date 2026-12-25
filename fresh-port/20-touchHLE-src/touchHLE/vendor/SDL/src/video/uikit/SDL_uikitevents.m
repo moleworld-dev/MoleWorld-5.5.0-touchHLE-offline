@@ -164,6 +164,12 @@ static void OnGCKeyboardConnected(GCKeyboard *keyboard) API_AVAILABLE(macos(11.0
     keyboard_connected = SDL_TRUE;
     keyboard.keyboardInput.keyChangedHandler = ^(GCKeyboardInput *kbrd, GCControllerButtonInput *key, GCKeyCode keyCode, BOOL pressed)
     {
+        /* [MoleWorld] 正在打字时,退格和回车由隐藏输入框自己报(按住连删、拼音还没上屏时也归它管);
+         * 这里再报一份,按一下退格会删掉两个字。上游 SDL b7726026 修的是同一个毛病。 */
+        if (pressed && SDL_IsTextInputActive() &&
+            (keyCode == SDL_SCANCODE_BACKSPACE || keyCode == SDL_SCANCODE_RETURN)) {
+            return;
+        }
         SDL_SendKeyboardKey(pressed ? SDL_PRESSED : SDL_RELEASED, (SDL_Scancode)keyCode);
     };
 
