@@ -1020,6 +1020,16 @@ pub fn mole_text_input_active() -> bool {
     MOLE_TEXT_INPUT_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// [2026-12-24 第二十轮] 电脑上 SDL 一启动就开着文本输入(SDL_video.c:555),Windows 的中文输入法、Linux 的 fcitx/ibus 处在中文
+/// 状态时会先把字母键收走,按 T 打不开修改器。没在打字时关掉,点输入框时 start_text_input 会再打开。
+/// Windows 只有在窗口已经拿到焦点时才关得掉输入法,所以建窗后调一次,每次拿到焦点再调一次。
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn stop_idle_text_input() {
+    if !MOLE_TEXT_INPUT_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        unsafe { sdl2_sys::SDL_StopTextInput() };
+    }
+}
+
 pub struct Window {
     _sdl_ctx: sdl2::Sdl,
     video_ctx: sdl2::VideoSubsystem,
@@ -1345,6 +1355,8 @@ impl Window {
             fit_window_into_usable_area(&video_ctx, &mut window);
             window
         };
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        stop_idle_text_input();
         #[cfg(target_os = "ios")]
         ios_touch_cancel::install();
 
@@ -1899,6 +1911,14 @@ impl Window {
                         log!("[窗口] 还原/显示,发出 WindowRestored");
                         self.event_queue.push_back(Event::WindowRestored);
                     }
+                    continue;
+                }
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                E::Window {
+                    win_event: sdl2::event::WindowEvent::FocusGained,
+                    ..
+                } => {
+                    stop_idle_text_input();
                     continue;
                 }
                 // [2026-09-24 第四轮 K15 I1-8] 窗口失焦:丢掉鼠标起拖状态,不跨焦点沿用上一次按下的判定
