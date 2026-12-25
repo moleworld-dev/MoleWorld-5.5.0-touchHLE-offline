@@ -53,6 +53,7 @@ mod mole_framecheck;
 mod mole_host;
 mod mole_items;
 mod mole_menu;
+mod mole_reflow;
 mod mole_savebak;
 mod mole_sysinfo;
 mod mole_uid;

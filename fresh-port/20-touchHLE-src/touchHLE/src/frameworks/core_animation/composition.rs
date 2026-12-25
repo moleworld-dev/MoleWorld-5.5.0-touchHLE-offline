@@ -28,7 +28,10 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct State {
-    texture_framebuffer: Option<(GLuint, GLuint)>,
+    /// 离屏纹理、帧缓冲和建它们时的尺寸;逻辑屏变了要重建(见 mole_reflow)。
+    texture_framebuffer: Option<(GLuint, GLuint, (u32, u32))>,
+    /// 已释放的图层留下的纹理。删纹理要等合成器的上下文就位,先记在这里。
+    pub(super) dead_textures: Vec<GLuint>,
     recomposite_next: Option<Instant>,
     fps_counter: Option<FpsCounter>,
     misc_gl_objects: Option<MiscGlObjects>,
@@ -169,10 +172,30 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     let window = env.window.as_mut().unwrap();
     let mut gles = window.make_internal_gl_ctx_current();
 
+
+    // [2026-12-24 第二十轮] 逻辑屏变了(见 mole_reflow):旧尺寸的离屏纹理丢掉重建,否则画面被裁或留旧边。
+    if let Some((texture, framebuffer, size)) = env
+        .framework_state
+        .core_animation
+        .composition
+        .texture_framebuffer
+    {
+        if size != (fb_width, fb_height) {
+            unsafe {
+                gles.DeleteFramebuffersOES(1, &framebuffer);
+                gles.DeleteTextures(1, &texture);
+            }
+            env.framework_state
+                .core_animation
+                .composition
+                .texture_framebuffer = None;
+        }
+    }
+
     // Set up GL objects needed for render-to-texture. We could draw directly
     // to the screen instead, but this way we can reuse the code for scaling and
     // rotating the screen and drawing the virtual cursor.
-    let texture = if let Some((texture, framebuffer)) = env
+    let texture = if let Some((texture, framebuffer, _)) = env
         .framework_state
         .core_animation
         .composition
@@ -253,7 +276,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         env.framework_state
             .core_animation
             .composition
-            .texture_framebuffer = Some((texture, framebuffer));
+            .texture_framebuffer = Some((texture, framebuffer, (fb_width, fb_height)));
         texture
     };
 

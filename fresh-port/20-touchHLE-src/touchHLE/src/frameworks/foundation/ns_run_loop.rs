@@ -517,6 +517,10 @@ pub fn run_run_loop(
         if is_main_run_loop && crate::mole_cheats::porter_free_spot_pending() {
             crate::mole_cheats::porter_free_spot_poll(env);
         }
+        // [2026-12-24 第二十轮] 画布比例变了之后的重新排版受理点:不在 guest 帧里,可以发消息(见 mole_reflow)。
+        if is_main_run_loop && crate::mole_reflow::pending(env) {
+            crate::mole_reflow::poll(env);
+        }
 
         // [2026-09-25 第五轮遗留 FLUSH] 黄金岛「关键操作即时落盘」受理点:本轮触摸(handle_events)、定时器(CADisplayLink →
         // CCDirector mainLoop → CCScheduler)、perform 队列都已返回,栈上没有游戏方法体,等价于原 afterDelay:0 的时机,

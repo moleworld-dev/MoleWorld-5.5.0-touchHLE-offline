@@ -3331,8 +3331,7 @@ impl Window {
         init_touch_drag_slop(&self.video_ctx, &self.window, pw.min(ph));
     }
 
-    /// [2026-10-29] 画布尺寸变化时记一行日志:新画布像素、画布比例与游戏逻辑比例(启动时算定,cocos2d-iphone v1 不能运行时重排)
-    /// 之差、当前视口。同一尺寸只记一次。
+    /// [2026-10-29] 画布尺寸变化时记一行日志:新画布像素、画布比例与游戏逻辑比例之差、当前视口。同一尺寸只记一次。
     fn log_canvas_size_change(&self) {
         static LAST: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
         let (dw, dh) = self.window.drawable_size();
@@ -3401,6 +3400,53 @@ impl Window {
         }
     }
 
+    /// [2026-12-24 第二十轮] 游戏布局定死之后画布比例又变了:返回该换成的逻辑屏(短, 长),不用重排时返回 None
+    /// (桌面窗口、--logical-size、普通手机全屏恒为 None)。
+    pub fn reflow_target(&self) -> Option<(u32, u32)> {
+        if !system_sized_canvas()
+            || !fill_screen_requested()
+            || guest_portrait_override().is_some()
+            || !SCREEN_SIZE_USED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return None;
+        }
+        let (short, long) = auto_portrait()?;
+        let (dw, dh) = self.window.drawable_size();
+        // 整块竖屏(手机还没转过来):等它转正。
+        if dw == 0 || dh == 0 || dh as f32 / dw as f32 > 1.9 {
+            return None;
+        }
+        // 竖着的画布(上下分屏、窄窗口)里放横屏画面,4:3 占得最大。
+        let wide = dw >= dh;
+        let target = if wide {
+            compute_fill_portrait(short, dw, dh)
+        } else {
+            compute_fill_portrait(short, 4, 3)
+        };
+        let (new, now) = (target.1 as f32, long as f32);
+        let need = if wide {
+            REFLOW_MIN_GAIN_WIDE
+        } else {
+            REFLOW_MIN_GAIN_TALL
+        };
+        ((new / now).max(now / new) - 1.0 > need).then_some(target)
+    }
+
+    /// 只给 mole_reflow 用。会重算起拖阈值,安卓要进 Java 取 DPI,必须在主栈上调(on_parent_stack_in_coroutine)。
+    pub fn set_logical_screen_for_reflow(&self, (short, long): (u32, u32)) {
+        assert!(self.on_main_stack);
+        AUTO_PORTRAIT.store(
+            (u64::from(short) << 32) | u64::from(long),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let (dw, dh) = self.window.drawable_size();
+        log!(
+            "[MOLE-RES] 运行中重排:画布 {}x{} → guest 逻辑屏 portrait={}x{}(landscape={}x{})",
+            dw, dh, short, long, long, short
+        );
+        self.refresh_touch_drag_slop();
+    }
+
     /// 只用于桌面测试(MOLE_TEST_CANVAS):运行中改画布大小,模拟折叠屏开合、分屏、iPad 窗口缩放。要在宿主主栈上调用。
     pub fn resize_test_canvas(&mut self, width: u32, height: u32) -> bool {
         assert!(self.on_main_stack);
@@ -3429,7 +3475,8 @@ impl Window {
         //       (见 poll_for_events 的 E::Window 分支,custom_guest_size_active() 触发锁比例),且 fullscreen
         //       下 --fill-screen 的 guest 比例=屏比例 → 铺满即等比、不变形、【永远无黑边(连拖拽瞬间都不闪)】。
         //       这是用户要的「无级调节、无黑边、不拉伸」:拖窗口=无级改大小、恒填满;换比例需重启由
-        //       --fill-screen 按新屏重算(cocos2d-iphone v1 无 reshape 派发,不能运行时改 guest 逻辑屏重排)。
+        //       --fill-screen 按新屏重算(cocos2d 有改尺寸的通路,但各图层在 init 里就按当时的屏宽定好了位置,要重建场景
+        //       才会重新排版,见 mole_reflow;桌面窗口不做)。
         // 仅【全屏/rotatable-fullscreen 且非定制尺寸】才落到下面的等比 letterbox(原生行为,不回归)。
         // ★以上只说桌面窗口。手机、平板的画布大小由系统决定:折叠屏开合、分屏、小窗、iPad 窗口、比 4:3 还方的内屏(逻辑屏
         //   夹在 4:3)都会让画布比例偏离逻辑比例,一律铺满就变形(近方形内屏纵向拉长一到两成,外屏启动后展开拉长约一倍)。

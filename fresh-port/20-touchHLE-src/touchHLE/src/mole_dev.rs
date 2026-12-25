@@ -73,12 +73,12 @@ const TIME_TRAVEL_MAX_HOURS: i64 = 8_760;
 
 // ───────────────────────── 通用小工具 ─────────────────────────
 
-fn sel(env: &mut Environment, name: &str) -> SEL {
+pub(crate) fn sel(env: &mut Environment, name: &str) -> SEL {
     env.objc
         .register_host_selector(name.to_string(), &mut env.mem)
 }
 
-fn singleton(env: &mut Environment, class_name: &str, shared: &str) -> id {
+pub(crate) fn singleton(env: &mut Environment, class_name: &str, shared: &str) -> id {
     let cls = env.objc.get_known_class(class_name, &mut env.mem);
     if cls == nil {
         return nil;
@@ -88,7 +88,7 @@ fn singleton(env: &mut Environment, class_name: &str, shared: &str) -> id {
 }
 
 /// 读 ivar 槽里的运行时偏移;读到 0 或离谱的值就用静态偏移。
-fn ivar_offset(env: &Environment, slot: u32, expected: u32) -> u32 {
+pub(crate) fn ivar_offset(env: &Environment, slot: u32, expected: u32) -> u32 {
     let slot_ptr: ConstPtr<u32> = Ptr::from_bits(slot);
     let v: u32 = env.mem.read(slot_ptr);
     if v == 0 || v > 0x1000 {
@@ -98,7 +98,7 @@ fn ivar_offset(env: &Environment, slot: u32, expected: u32) -> u32 {
     }
 }
 
-fn read_id_at(env: &Environment, addr: u32) -> id {
+pub(crate) fn read_id_at(env: &Environment, addr: u32) -> id {
     let p: ConstPtr<u32> = Ptr::from_bits(addr);
     let v: u32 = env.mem.read(p);
     Ptr::from_bits(v)
@@ -117,7 +117,7 @@ fn is_kind_of(env: &mut Environment, obj: id, class_name: &str) -> bool {
     msg_send(env, (obj, s, cls))
 }
 
-fn running_scene(env: &mut Environment) -> id {
+pub(crate) fn running_scene(env: &mut Environment) -> id {
     let director = singleton(env, "CCDirector", "sharedDirector");
     if director == nil {
         return nil;
@@ -129,7 +129,7 @@ fn running_scene(env: &mut Environment) -> id {
 /// 当前正在显示的主村 VillageLayer;不在主村(标题、过场、黄金岛、节日村等)返回 nil。
 /// 取法:-[InGameScene init]@0x186a8 用 `addChild:VillageLayer z:0 tag:0` 挂村庄层,所以从运行中场景
 /// getChildByTag:0 取,再核对类型。刻意不用 [GameManager villageLayer]:离开主村后那个 ivar 可能是悬空指针。
-fn main_village_layer(env: &mut Environment) -> id {
+pub(crate) fn main_village_layer(env: &mut Environment) -> id {
     let scene = running_scene(env);
     if !is_kind_of(env, scene, "InGameScene") {
         return nil;
@@ -491,7 +491,7 @@ const BANK_OBJECT_ID: i32 = 60004;
 const PLOT_OBJECT_IDS: [i32; 3] = [1001, 2001, 1010];
 
 /// [SceneMannager curSceneId](i8@0:4):1 = 主村,10 = 黄金岛,2 = 切场景过场;单例拿不到时 -1。
-fn scene_id(env: &mut Environment) -> i32 {
+pub(crate) fn scene_id(env: &mut Environment) -> i32 {
     let sm = singleton(env, "SceneMannager", "sharedManager");
     if sm == nil {
         return -1;
@@ -501,7 +501,7 @@ fn scene_id(env: &mut Environment) -> i32 {
 }
 
 /// [WrapperManager currentGameMode](i8@0:4);单例拿不到时 -1。
-fn wrapper_game_mode(env: &mut Environment) -> i32 {
+pub(crate) fn wrapper_game_mode(env: &mut Environment) -> i32 {
     let wm = singleton(env, "WrapperManager", "sharedManager");
     if wm == nil {
         return -1;
@@ -517,7 +517,7 @@ fn wrapper_game_mode(env: &mut Environment) -> i32 {
 /// -[FriendsVillageLayer goToHomeVillage] 先在 0x108d10 setGameMode:1 才回家加载,gameMode 门挡不住。
 /// 原版 -[GameData saveMapData:] 0x768f4/0x768fa、-[VillageMenuLayer onButtonFriendSelected:] 0x61624 都拿它当「加载中」门。
 /// 单例为 nil 按「加载中」算。
-fn main_map_loading(env: &mut Environment) -> bool {
+pub(crate) fn main_map_loading(env: &mut Environment) -> bool {
     let am = singleton(env, "ActorManager", "Instance");
     if am == nil {
         return true;
@@ -1591,7 +1591,7 @@ pub fn story_play(env: &mut Environment, section: i64) -> DevResult {
 /// 取 Story/storyLayer 的写法与 story_play 相同;不在主村时不碰 storyLayer(离开主村后那个 ivar 可能悬空),
 /// 直接视为没有剧情在进行。-[Story nextStep] 在 0x113ec8 先 endStory、再到 0x1142ee 推进进度,同一次调用内完成,
 /// 菜单点击插不进中间,所以两个标志都为 0 时,回放那一次推进要么已经发生,要么再也不会发生。
-fn story_in_progress(env: &mut Environment) -> bool {
+pub(crate) fn story_in_progress(env: &mut Environment) -> bool {
     if main_village_layer(env) == nil {
         return false;
     }
@@ -2442,7 +2442,7 @@ fn invoke_on_node(env: &mut Environment, class_name: &str, selector: &str) -> De
     Ok(format!("已对 {} {:?} 发送 {}", class_name, target, selector))
 }
 
-fn find_node_by_class(env: &mut Environment, node: id, class_name: &str, depth: u32) -> id {
+pub(crate) fn find_node_by_class(env: &mut Environment, node: id, class_name: &str, depth: u32) -> id {
     if node == nil || depth > 14 {
         return nil;
     }

@@ -161,6 +161,11 @@ fn track_touch_shadow(env: &mut Environment, event: &crate::window::Event) {
     }
 }
 
+/// [2026-12-24 第二十轮] 还有手指按着(重新排版要等手都抬起)。
+pub(crate) fn any_touch_down(env: &Environment) -> bool {
+    !env.framework_state.uikit.touch_shadow.is_empty()
+}
+
 /// [补完 2026-09-15] 切后台挂起前:把仍按着的手指以取消结束(UITouchPhaseCancelled →
 /// touchesCancelled:withEvent:,与真机来电/切后台时 UIKit 的做法一致)。
 /// 根因:挂起期间真实的抬起事件被丢弃(安卓切走时 SDL 才补发的 FingerUp 也在其中),不收尾的话回来后
