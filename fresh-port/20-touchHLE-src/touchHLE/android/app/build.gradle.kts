@@ -14,6 +14,9 @@ plugins {
     id("org.jetbrains.kotlin.android") version("2.0.21")
 }
 
+// [MoleWorld] 出包一律 arm64。`-PmoleAbi=x86_64` 只给构建机上的启动冒烟用:构建机的安卓模拟器跑不了 arm64。
+val moleAbi = (findProperty("moleAbi") as String?) ?: "arm64-v8a"
+
 fun runTouchHLEVersionTool(wantBranding: Boolean): String {
     val output = providers.exec {
         commandLine("cargo", "run", "--package", "touchHLE_version")
@@ -87,7 +90,7 @@ android {
                 // with touchHLE, so we disable it to reduce build time and
                 // avoid shipping stuff we haven't meaningfully tested.
                 // Make sure this matches the cargoNdk targets below.
-                abiFilters("arm64-v8a")
+                abiFilters(moleAbi)
             }
         }
     }
@@ -163,7 +166,7 @@ android {
 
 cargoNdk {
     // Make sure this matches the android abiFilters above.
-    targets = arrayListOf("arm64")
+    targets = arrayListOf(if (moleAbi == "x86_64") "x86_64" else "arm64")
     module = ".."
     librariesNames = arrayListOf("libtouchHLE.so", "libSDL2.so", "libc++_shared.so")
     extraCargoEnv = mapOf(

@@ -2144,7 +2144,7 @@ pub fn run_loop_poll(env: &mut Environment) {
     let _: () = msg_send(env, (pool, drain_s));
 }
 
-/// [2026-10-07 第十一轮 R11-F-4] 昼夜要重新对钟(见 day_night_resync)。不在主村时每 2 秒再试一次。
+/// [2026-10-07 第十一轮 R11-F-4] 昼夜要重新对钟(见 day_night_resync)。不在主村、也不在黄金岛上时每 2 秒再试一次。
 static DAY_NIGHT_RESYNC_PENDING: AtomicBool = AtomicBool::new(false);
 static DAY_NIGHT_NEXT_TRY_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -2182,7 +2182,7 @@ fn day_night_clock_jumped() -> bool {
 /// resetSecondsInToday 全二进制只有 applicationDidBecomeActive: 调(0x10da4/0x10eac)。真机睡眠/改时间都会经历
 /// 失活→激活;桌面电脑睡眠唤醒不发,时间旅行只补发 applicationSignificantTimeChange:(游戏只 setNextDeltaTimeZero:),
 /// 于是白天黑夜与真实钟点错开,要最小化再还原或重启才恢复。这里照原版 didBecomeActive 的做法补调
-/// resetSecondsInToday 与 checkIsNightComing(重复排程只会更新间隔),只在主村加载完成后做,否则留到之后。
+/// resetSecondsInToday 与 checkIsNightComing(重复排程只会更新间隔),只在主村或黄金岛加载完成后做,否则留到之后。
 /// 运行循环受理点,不在帧栈上。
 fn day_night_resync(env: &mut Environment) {
     DAY_NIGHT_NEXT_TRY_MS.store(process_ms() + 2000, Ordering::Relaxed);
@@ -2193,7 +2193,8 @@ fn day_night_resync(env: &mut Environment) {
     let Some((scene, _)) = scene_and_mode(env) else {
         return;
     };
-    if scene != 1 {
+    // [2026-12-25 第二十轮] 原版回到前台时,在岛上(GameNewScene,0x10e86..0x10ec8)和主村一样对钟;进出岛的过场由 island_settled 挡住。
+    if scene != 1 && !(scene == 10 && crate::mole_cheats::island_settled()) {
         return;
     }
     let am = shared(env, "ActorManager", "Instance");

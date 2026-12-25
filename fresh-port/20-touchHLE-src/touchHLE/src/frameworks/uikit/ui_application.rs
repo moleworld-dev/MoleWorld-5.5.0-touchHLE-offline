@@ -576,7 +576,7 @@ pub(super) fn exit(env: &mut Environment) {
         let _: () = msg![env; pool drain];
     };
 
-    std::process::exit(0);
+    crate::mole_host::quit_process(0);
 }
 
 /// [2026-09-25 第五轮遗留 IOS] 本次激活以来是否已给游戏发过失活:[resign_active] 置位,[did_become_active] 清零;
