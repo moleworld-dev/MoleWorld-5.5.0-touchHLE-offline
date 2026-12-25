@@ -1,5 +1,5 @@
 摩尔庄园HD 移动版 · 现代化离线移植(基于 touchHLE)
-Linux x86_64 · v0.0.4 beta
+Linux x86_64
 ================================================================
 
 游戏已内置,无需联网、无需登录、无需额外下载。
@@ -29,11 +29,12 @@ Linux x86_64 · v0.0.4 beta
   · 退出      = 关闭游戏窗口,或在终端按 Ctrl+C
 
 系统要求:
-  · 64 位桌面 Linux,需有 OpenGL / SDL2 运行库,以及 X11 或 Wayland 桌面。
-  · 若启动时报缺少 libGL / libasound 等,请用发行版包管理器安装对应运行库
-    (例如 Debian/Ubuntu: sudo apt install libgl1 libasound2 libpulse0)。
+  · 64 位桌面 Linux(Ubuntu 24.04、Debian 13 或同期更新的发行版),需有 OpenGL 运行库,以及 X11 或 Wayland 桌面。
+  · 若打不开游戏或没有声音,请用发行版包管理器安装对应运行库
+    (例如 Debian/Ubuntu: sudo apt install libgl1 libasound2t64 libpulse0)。
 
 遇到问题:
-  请把终端里的报错信息截图,提交到 GitHub Issues:
-  https://github.com/Shad0w23333/MoleWorld-5.5.0-touchHLE-offline/issues
+  请把本文件夹里的 touchHLE_log.txt 和 touchHLE_log.prev.txt 附到 GitHub Issues
+  (没有这两个文件时,按方式 1 在终端里打开,把报错截图发来):
+  https://github.com/moleworld-dev/MoleWorld-5.5.0-touchHLE-offline/issues
 ================================================================

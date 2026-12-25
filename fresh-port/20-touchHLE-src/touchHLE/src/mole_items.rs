@@ -951,13 +951,43 @@ fn online_total_secs(s: &Side) -> u64 {
 // 连续登录 / 累计在线(F5-3 / F9-5)
 // ============================================================================
 
+/// 把今天记进登录日/连续天数,有变化返回 true。时间旅行期间不记(理由见 on_enter_village)。
+/// 规则:同一本地日重复记不变;昨天记过 → 连续天数 +1;断档或首次 → 1;宿主时钟回拨 → 保持原记录。
+fn note_login_day(s: &mut Side) -> bool {
+    if crate::libc::time::time_offset_secs() != 0 {
+        return false;
+    }
+    let today = local_day_index();
+    let before = (s.last_day, s.streak);
+    if s.last_day != today {
+        if s.last_day > 0 && today == s.last_day + 1 {
+            s.streak = s.streak.saturating_add(1);
+            s.last_day = today;
+        } else if s.last_day > 0 && today < s.last_day {
+            // 宿主时钟回拨:不清零也不累加
+        } else {
+            s.streak = 1;
+            s.last_day = today;
+        }
+    } else if s.streak == 0 {
+        s.streak = 1;
+    }
+    (s.last_day, s.streak) != before
+}
+
+/// 没有重新进村时的补记(切回来接着玩、挂机跨过 0 点):只认正好隔一天。差两天以上多半是玩家拨了系统时间(有人这样刷节日隐藏物品),
+/// 照 note_login_day 归 1 会冲掉攒下的连续天数,还要等真实日期追上才继续数;真断档的留给下次进村判。
+fn note_next_login_day(s: &mut Side) -> bool {
+    s.last_day > 0 && local_day_index() == s.last_day + 1 && note_login_day(s)
+}
+
 /// -[GameManager startGame:]@0x19164 前置。离线专属,只动宿主状态,不发消息。
 /// [复核修 2026-09-15] R5-3:原来挂的是 -[GameManager startGame]@0x1914c,它只是转调 [self startGame:0](0x1915e)。
 /// 进村入口有三处:-[LoadingLayer loadTarget] targetScene==4 分支发 startGame(0x12ee2e)、
 /// -[SceneMannager loadMainVillageScene] 发 startGame(0x241092)、以及 loadTarget 先 reset 各任务系统再
 /// loadFromLocal 的分支【直接】发 startGame:1(0x12f0e6)——最后这条完全绕过 startGame,
 /// 当天不记登录日、在线计时也不开始。改挂 startGame:,三处入口都经过它且每次进村只触发一次。
-/// 规则:同一本地日重复进村不变;昨天进过 → 连续天数 +1;断档或首次 → 1;宿主时钟回拨 → 保持原记录。
+/// 天数规则见 note_login_day。
 fn on_enter_village(env: &mut Environment) {
     side_ensure_loaded(env);
     // [2026-09-16] F2-05 时间旅行隔离:开发工具「时间旅行」的偏移只在内存里(重启回到现实),期间把「未来」的本地日写进 last_day,
@@ -982,33 +1012,15 @@ fn on_enter_village(env: &mut Environment) {
         );
         return;
     }
-    let today = local_day_index();
     let (changed, streak, secs) = {
         let mut s = side();
-        let before = (s.last_day, s.streak);
-        if s.last_day != today {
-            if s.last_day > 0 && today == s.last_day + 1 {
-                s.streak = s.streak.saturating_add(1);
-                s.last_day = today;
-            } else if s.last_day > 0 && today < s.last_day {
-                // 宿主时钟回拨:不清零也不累加
-            } else {
-                s.streak = 1;
-                s.last_day = today;
-            }
-        } else if s.streak == 0 {
-            s.streak = 1;
-        }
+        let changed = note_login_day(&mut s);
         s.village_entered = true;
         if s.anchor.is_none() {
             s.anchor = Some(Instant::now());
         }
         online_flush(&mut s);
-        (
-            (s.last_day, s.streak) != before,
-            s.streak,
-            online_total_secs(&s),
-        )
+        (changed, s.streak, online_total_secs(&s))
     };
     side_save(env);
     if changed {
@@ -1068,6 +1080,10 @@ fn app_lifecycle(env: &mut Environment, sel: &str) -> Option<bool> {
         "applicationWillResignActive:" | "applicationWillTerminate:" => {
             {
                 let mut s = side();
+                // 隔天切回来接着玩、挂机跨过 0 点都不经过 startGame:,离开时补记当天,否则连续天数会断。
+                if s.village_entered {
+                    note_next_login_day(&mut s);
+                }
                 online_flush(&mut s);
                 s.anchor = None;
             }
@@ -1967,6 +1983,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
                 | "setVipValueOfNextLevel:"
                 | "reset"
         ),
+        "CommonEffectController" => sel == "resetSecondsInToday",
         "iMoleVillageAppDelegate" => matches!(
             sel,
             "applicationWillResignActive:"
@@ -2007,6 +2024,18 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         }
         "UserVIPInfoData" => vip_hook(env, sel),
         "iMoleVillageAppDelegate" => app_lifecycle(env, sel),
+        // [2026-12-24 第二十轮] 回前台、电脑睡醒重新对钟时,原版只换房子贴图、萤火虫和音乐,盖住全村的夜色要等跨过半点
+        // (-[CommonEffectController innerupdate4DayNight:] 0x321f7e)才重算。修改器切过昼夜以后两边就对不上,最长半小时。
+        // 把它记着的半点(hourInToday_,槽 0xb07750)作废,一秒内由它自己算回来。
+        "CommonEffectController" if sel == "resetSecondsInToday" => {
+            let controller = env.cpu.regs()[0];
+            if controller != 0 {
+                let offset = crate::mole_dev::ivar_offset(env, 0xb07750, 12);
+                let hour = crate::mem::MutPtr::<f32>::from_bits(controller + offset);
+                env.mem.write(hour, -1.0f32);
+            }
+            None
+        }
         _ => None,
     }
 }
@@ -2119,32 +2148,31 @@ pub fn run_loop_poll(env: &mut Environment) {
 static DAY_NIGHT_RESYNC_PENDING: AtomicBool = AtomicBool::new(false);
 static DAY_NIGHT_NEXT_TRY_MS: AtomicU64 = AtomicU64::new(0);
 
-/// [2026-10-07 第十一轮 R11-F-4] 自上一轮以来墙钟有没有跳变:时间旅行(time_jump_generation 变了),或宿主墙钟相对
-/// 单调钟前跳/后退超过 2 分钟(电脑睡眠唤醒——macOS 的 Instant 走 CLOCK_UPTIME_RAW,睡眠期间不走;或改了系统时间)。
-/// 每轮运行循环一次,只读两个时钟。
+/// [2026-10-07 第十一轮 R11-F-4] 自上一轮以来墙钟有没有跳变:时间旅行(time_jump_generation 变了),或宿主墙钟前跳/后退
+/// 超过 2 分钟(电脑睡眠唤醒、改了系统时间)。每轮运行循环一次。
+/// [2026-12-24 第二十轮] 不再拿单调钟对照:Windows 的 Instant(QueryPerformanceCounter)睡眠期间照走,两边增量一样,判不出睡过,
+/// 合盖一夜醒来村里还是睡前的昼夜。代价是主循环被挡住两分钟以上(弹窗挂着、手机切后台)也多对一次钟,结果相同。
 fn day_night_clock_jumped() -> bool {
     use std::cell::Cell;
     use std::time::{Duration, SystemTime};
     thread_local! {
-        static LAST: Cell<Option<(SystemTime, Instant, u64)>> = const { Cell::new(None) };
+        static LAST: Cell<Option<(SystemTime, u64)>> = const { Cell::new(None) };
     }
     let now_wall = SystemTime::now();
-    let now_mono = Instant::now();
     let generation = crate::libc::time::time_jump_generation();
     let threshold = Duration::from_secs(120);
     LAST.with(|last| {
         let jumped = match last.get() {
             None => false,
-            Some((wall, mono, gen)) => {
-                let mono_delta = now_mono.duration_since(mono);
+            Some((wall, gen)) => {
                 gen != generation
                     || match now_wall.duration_since(wall) {
-                        Ok(wall_delta) => wall_delta > mono_delta + threshold,
+                        Ok(forward) => forward > threshold,
                         Err(back) => back.duration() > threshold,
                     }
             }
         };
-        last.set(Some((now_wall, now_mono, generation)));
+        last.set(Some((now_wall, generation)));
         jumped
     })
 }
@@ -2182,7 +2210,7 @@ fn day_night_resync(env: &mut Environment) {
     let _: () = msg_send(env, (cec, s));
     let s = sel_of(env, "checkIsNightComing");
     let _: () = msg_send(env, (cec, s));
-    log!("[时间] 墙钟跳变(时间旅行或电脑睡眠唤醒):已照 applicationDidBecomeActive: 重新对昼夜钟点");
+    log!("[时间] 墙钟跳变(时间旅行、电脑睡醒、停了很久):已照 applicationDidBecomeActive: 重新对昼夜钟点");
 }
 
 /// [2026-10-06 第九轮 R9-C1b] 定时本地落盘(见 PERIODIC_SAVE_ON)。先把下次时刻推后 60 秒,再照 -[GameManager sendGameData2Server:]
@@ -2200,6 +2228,14 @@ fn periodic_local_save_poll(env: &mut Environment) {
     if env.options.network_access {
         PERIODIC_SAVE_ON.store(false, Ordering::Relaxed);
         return;
+    }
+    // 连挂几夜、一直没离开过的,在这里补记当天。
+    let new_day = {
+        let mut s = side();
+        s.village_entered && note_next_login_day(&mut s)
+    };
+    if new_day {
+        side_save(env);
     }
     // 失焦时赶着存的这一次没过门槛(手上正拿着物件、正在加载):几秒后再试,不白占一次定时。
     if !periodic_local_save(env) && requested {

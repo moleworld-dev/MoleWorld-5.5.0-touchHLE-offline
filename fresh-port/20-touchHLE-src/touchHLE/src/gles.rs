@@ -157,5 +157,9 @@ pub fn create_gles1_ctx_no_parent_stack(
             }
         }
     }
-    gles1_ctx.expect("Couldn't create OpenGL ES 1.1 context!")
+    // 这句话会原样出现在报错框里:没装显卡驱动的电脑、远程桌面、部分虚拟机只有 OpenGL 1.1,建不起来。
+    gles1_ctx.expect(
+        "显卡驱动没装好或太旧,画不出游戏画面。请先更新显卡驱动;远程桌面和部分虚拟机里玩不了。\n\
+         (Couldn't create OpenGL ES 1.1 context)",
+    )
 }

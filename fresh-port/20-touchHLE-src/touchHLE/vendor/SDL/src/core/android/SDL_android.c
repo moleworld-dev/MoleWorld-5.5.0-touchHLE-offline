@@ -1268,10 +1268,27 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeCommitText)(
                                     jstring text, jint newCursorPosition)
 {
     const char *utftext = (*env)->GetStringUTFChars(env, text, NULL);
-
-    SDL_SendKeyboardText(utftext);
+    /* [MoleWorld] JNI 给的不是标准 UTF-8:空字符写成 C0 80(外接键盘按下没有对应字符的键时,Java 那边送的就是它),
+     * 落单的半个表情写成 ED A0..BF xx。上层按标准 UTF-8 取文本,碰到就崩,先剔掉。 */
+    char *clean = SDL_strdup(utftext);
 
     (*env)->ReleaseStringUTFChars(env, text, utftext);
+    if (clean) {
+        const unsigned char *in = (const unsigned char *)clean;
+        char *out = clean;
+        while (*in) {
+            if (in[0] == 0xC0) {
+                in += 2;
+            } else if (in[0] == 0xED && in[1] >= 0xA0) {
+                in += 3;
+            } else {
+                *out++ = (char)*in++;
+            }
+        }
+        *out = '\0';
+        SDL_SendKeyboardText(clean);
+        SDL_free(clean);
+    }
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeGenerateScancodeForUnichar)(

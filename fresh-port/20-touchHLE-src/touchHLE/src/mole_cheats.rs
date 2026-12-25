@@ -11202,13 +11202,14 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     // [2026-12-13] 宽屏:贴右缘的界面上的新手引导箭头跟着贴右。
     // -[ArrowSprite attach4UI:type:]@0x131ff0 用写死的 1024 设计坐标摆箭头,而它指的东西按 winSize 真实宽度贴右缘:
     //   · 0x13227e:指主界面右下「建造」按钮,iPad (886,46),箭头挂在 VillageMenuLayer 上;
-    //   · 0x13269c:指右侧信息抽屉(CropInfoView)里的按钮,iPad (700,100)/(700,220)/(672,80),箭头挂在 CropInfoView 上。
-    // 这两个层都不右移、拿真实宽,宽屏下按钮和抽屉在右缘,箭头却留在屏幕中间(1670 宽时差 646 点,指着空地)。
-    // 这里只给这两个调用点的 x 加上 (真实宽 − 1024),和它们指的东西同样的位移;原生 4:3 位移为 0,不变。
+    //   · 0x13269c:指右侧信息抽屉(CropInfoView)里的按钮,iPad (700,100)/(700,220)/(672,80),箭头挂在 CropInfoView 上;
+    //   · 0x1324b8:岛上引导第 5 步,指水果店抽屉(ShoppingView)里的进货按钮,iPad (940,140),箭头挂在 NewSceneVillageMenuLayer 上。
+    // 这几个层都不右移、拿真实宽,宽屏下按钮和抽屉在右缘,箭头却留在屏幕中间(1670 宽时差 646 点,指着空地)。
+    // 这里只给这三个调用点的 x 加上 (真实宽 − 1024),和它们指的东西同样的位移;原生 4:3 位移为 0,不变。
     // 其余调用点(商店格子、地图物件等)挂在已居中的层或地图上,不动。
     if class == "ArrowSprite" && sel == "setArrowPos:direction:" {
         let lr = env.cpu.regs()[14] & !1u32;
-        if ui43_mode() && matches!(lr, 0x132282 | 0x1326a0) {
+        if ui43_mode() && matches!(lr, 0x132282 | 0x1324bc | 0x1326a0) {
             let shift = 2.0 * ui43_offset_x(env);
             let x = f32::from_bits(env.cpu.regs()[2]);
             if shift > 0.0 {

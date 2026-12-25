@@ -271,12 +271,14 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
     }
     // Notify the delegate that loading "finished" so the host layer proceeds.
+    // [2026-12-24 第二十轮] 真机的加载是异步的,回调要到下一轮运行循环才来。-[HelpLayer init] 先加载(0x14fd1a)、后挂加载转圈
+    // (0x14fd86),当场回调会抢在转圈出现之前,之后就没人收它,标题「?」帮助页中间一直有个转圈压着文字。
     let delegate: id = msg![env; this delegate];
     if delegate != nil {
         let sel = env.objc.lookup_selector("webViewDidFinishLoad:");
         if let Some(sel) = sel {
             if msg![env; delegate respondsToSelector:sel] {
-                () = msg![env; delegate webViewDidFinishLoad:this];
+                () = msg![env; delegate performSelector:sel withObject:this afterDelay:0.0f64];
             }
         }
     }

@@ -39,9 +39,9 @@
 
 发布包在 GitHub Releases 页：<https://github.com/moleworld-dev/MoleWorld-5.5.0-touchHLE-offline/releases>。四个桌面 / 安卓平台都已**内置游戏、开箱即玩**，无需自己找 IPA、无需登录。
 
-- **🍎 macOS（Apple Silicon）**：下载 `.zip` → 解压 → **右键**「摩尔庄园.app」→「打开」（第一次需这样通过 Gatekeeper，之后双击即可）。
+- **🍎 macOS（Apple Silicon）**：下载 `.zip` → 解压 → 双击「摩尔庄园.app」。第一次会被系统拦下：到「系统设置 → 隐私与安全性」里点「仍要打开」（macOS 14 及更早可以右键 →「打开」），之后双击即可。需要 macOS 12.3 或更新。
 - **🪟 Windows x64**：下载 `.zip` → 解压 → 双击 **`Run-MoleWorld.bat`**。游戏窗口直接打开，不再带黑色控制台窗口。
-- **🐧 Linux x64**：下载 `.tar.gz` → 解压 → 进文件夹双击 **`启动游戏.sh`**（GNOME 需右键 →「以程序运行」），或在终端里 `./启动游戏.sh`。想要应用菜单图标就运行同目录的 **`安装到应用菜单.sh`**；详见包内 **`如何运行.txt`**。需要系统装有 OpenGL / SDL2 运行库。
+- **🐧 Linux x64**：下载 `.tar.gz` → 解压 → 进文件夹双击 **`启动游戏.sh`**（GNOME 需右键 →「以程序运行」），或在终端里 `./启动游戏.sh`。想要应用菜单图标就运行同目录的 **`安装到应用菜单.sh`**；详见包内 **`如何运行.txt`**。需要系统装有 OpenGL 运行库（Ubuntu 24.04、Debian 13 或同期更新的发行版）。
 - **🤖 Android arm64**：下载 `.apk` → 安装（需允许「安装未知应用」）→ 直接进游戏。
 - **📱 iOS（arm64）**：基于纯 Rust 解释器后端（无需 JIT），通过 TestFlight 分发测试，不在 Releases 页提供下载；代码在 `feat/ios-interpreter` 分支。
 
@@ -49,7 +49,7 @@
 
 ### 🔧 从源码构建（可选）
 
-1. 进 `fresh-port/20-touchHLE-src/touchHLE/`，执行 `cargo build --release`（vendor 依赖已摊平为普通文件，无需初始化子模块；boost 由构建脚本自动下载）。
+1. 进 `fresh-port/20-touchHLE-src/touchHLE/`，执行 `cargo build --release`（vendor 依赖已摊平为普通文件，无需初始化子模块；CMake 和 boost 要先装好：macOS 用 `brew install cmake boost`，Windows 把 boost 解压后的文件夹改名为 `vendor/boost`，Linux 需要的包见 `.github/workflows/build-release.yml` 的 Linux 段）。
 2. macOS 上双击 `launchers/` 里的启动脚本即可运行；也可手动执行
    `./target/release/touchHLE "<仓库>/fresh-port/01-cracked/Payload/MoleWorld.app" --landscape-right --device-family=ipad`。
 3. 启动脚本一览（都在 `launchers/`）：

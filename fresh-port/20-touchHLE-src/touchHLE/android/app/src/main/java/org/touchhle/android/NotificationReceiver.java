@@ -42,9 +42,11 @@ public class NotificationReceiver extends BroadcastReceiver {
         } else {
             builder = new Notification.Builder(context).setDefaults(Notification.DEFAULT_SOUND);
         }
-        builder.setSmallIcon(context.getApplicationInfo().icon)
+        // 系统只取小图标的透明通道再着色:应用图标是不透明的方图,直接用会变成一个实心方块。
+        builder.setSmallIcon(R.drawable.ic_notify)
                 .setContentTitle(context.getApplicationInfo().loadLabel(context.getPackageManager()))
                 .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
                 .setContentIntent(open);
         nm.notify(intent.getIntExtra(EXTRA_ID, 0), builder.build());

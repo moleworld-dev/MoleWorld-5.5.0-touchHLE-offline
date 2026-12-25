@@ -235,6 +235,11 @@ impl OpenALContext {
         self.device
     }
 
+    /// 播放设备现在是不是接着系统的声音输出;断开以后由 [reopen_lost_devices] 换到新的默认输出。
+    pub fn is_device_connected(&self) -> bool {
+        is_connected(self.device)
+    }
+
     // According to both OpenAL docs and OpenALsoft source code, this is
     // context independent, and can be called without one active.
     pub unsafe fn GetEnumValue(enumName: *const ALchar) -> ALenum {

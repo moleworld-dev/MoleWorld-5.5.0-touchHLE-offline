@@ -525,9 +525,9 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
 
     POPUP_ERRORS.store(options.popup_errors, std::sync::atomic::Ordering::Relaxed);
 
-    // [2026-10-07 第十一轮 R11-H-2] Windows 发行版把日志和存档写在游戏所在文件夹(user_data_base_path 为「.」)。
+    // [2026-10-07 第十一轮 R11-H-2] Windows、Linux 发行版把日志和存档写在游戏所在文件夹(user_data_base_path 为「.」)。
     // 解压到只读位置时存档根本写不进去,继续跑只会在第一次存档时出错,先给中文说明再退出。
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let dir = paths::user_data_base_path();
         let probe = dir.join(".touchhle_write_test");
@@ -535,9 +535,27 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         let _ = std::fs::remove_file(&probe);
         if !writable {
             return Err(format!(
-                "游戏所在的文件夹({})不能写入,存档也存不进去。请把整个游戏文件夹解压或移动到桌面、D 盘等可以写入的位置后再运行。",
+                "游戏所在的文件夹({})不能写入,存档也存不进去。请把整个游戏文件夹解压或移动到桌面等可以写入的位置后再运行。",
                 std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.to_path_buf()).display()
             ));
+        }
+        // [2026-12-24 第二十轮] 在压缩软件里直接双击,整包会解到系统临时文件夹里运行,存档也写在那里,关掉压缩软件就一起删了。
+        // 已经有存档的不拦,免得取不出来。
+        #[cfg(windows)]
+        if let (Ok(here), Ok(temp)) = (
+            std::fs::canonicalize(&dir),
+            std::fs::canonicalize(std::env::temp_dir()),
+        ) {
+            // 有人把临时文件夹设成整块盘(如 D:\),那样盘上哪里都算临时文件夹,不能拦。
+            if temp.parent().is_some()
+                && here.starts_with(&temp)
+                && !dir.join(paths::SANDBOX_DIR).exists()
+            {
+                return Err(
+                    "游戏是在压缩包里直接打开的,存档会跟着临时文件一起被删掉。请先把压缩包解压到桌面或 D 盘,再打开里面的游戏。"
+                        .to_string(),
+                );
+            }
         }
     }
 

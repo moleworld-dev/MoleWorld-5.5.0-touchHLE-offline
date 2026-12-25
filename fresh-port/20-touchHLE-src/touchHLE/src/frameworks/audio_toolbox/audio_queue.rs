@@ -807,6 +807,16 @@ fn audio_queue_still_owns_source(
 /// For use by `NSRunLoop`: check the status of an audio queue, recycle buffers,
 /// call callbacks, push new buffers etc.
 pub fn handle_audio_queue(env: &mut Environment, in_aq: AudioQueueRef) {
+    // 播放设备断开的那一两秒里,OpenAL Soft 让音源一播就停、缓冲全算放完。照常补数据会把音乐一口气快进到底
+    // (村庄背景音乐不循环,接回来以后要空到下一段),所以停在原处,等 reopen_lost_devices 接好再继续。
+    let al_context = &mut env.framework_state.audio_toolbox.al_context;
+    if !al_context
+        .get_context(&mut env.openal_manager)
+        .is_device_connected()
+    {
+        return;
+    }
+
     // Collect used buffers and call the user callback so the app can provide
     // new buffers.
 

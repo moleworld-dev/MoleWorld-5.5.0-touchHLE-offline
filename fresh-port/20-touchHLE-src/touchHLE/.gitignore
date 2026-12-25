@@ -3,6 +3,7 @@
 /touchHLE_sandbox
 /touchHLE_apps
 touchHLE_log.txt
+touchHLE_log.prev.txt
 touchHLE_wallpaper.*
 
 # Android

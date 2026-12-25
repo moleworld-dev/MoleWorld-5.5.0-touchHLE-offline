@@ -39,6 +39,38 @@ MoleWorld_Audio_TakeRestart(void)
     return atomic_exchange(&moleworld_audio_restart, 0);
 }
 
+/* 激活会话。电话还没放手、「屏幕使用时间」的遮罩刚收起时系统会拒绝,多久放手不一定,之后也不一定再来通知。
+ * 原版 -[CDAudioManager audioSessionResumed]@0x2fd740 也是隔半秒再试;它在主线程上硬等,所以只试 10 次,
+ * 这里不卡画面,只要没进后台就试到成功。 */
+static void
+MoleWorld_Audio_Activate(int tried)
+{
+    static atomic_int retry_pending = 0;
+    NSError *err = nil;
+    if ([[AVAudioSession sharedInstance] setActive:YES error:&err]) {
+        if (tried > 0) {
+            NSLog(@"[MoleWorld] 音频会话:重试 %d 次后激活成功", tried);
+        }
+        MoleWorld_Audio_DidReactivate();
+        return;
+    }
+    atomic_store(&moleworld_audio_interrupted, 1);
+    if (atomic_exchange(&retry_pending, 1)) {
+        return; /* 下一次已经排上了 */
+    }
+    if (tried == 0) {
+        NSLog(@"[MoleWorld] 音频会话:激活失败,在前台时每秒再试 %@", err);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        atomic_store(&retry_pending, 0);
+        /* 期间已经激活成功,或者又进了后台(回前台时会重新来过),就不再试 */
+        if (atomic_load(&moleworld_audio_interrupted) &&
+            [UIApplication sharedApplication].applicationState != UIApplicationStateBackground) {
+            MoleWorld_Audio_Activate(tried + 1);
+        }
+    });
+}
+
 static void
 MoleWorld_Audio_Prepare(void)
 {
@@ -72,12 +104,7 @@ MoleWorld_Audio_Prepare(void)
             atomic_store(&moleworld_audio_interrupted, 1);
         } else if ([UIApplication sharedApplication].applicationState != UIApplicationStateBackground) {
             /* 拒接来电、关掉闹钟:游戏没离开过前台,不会再设一次类别 */
-            NSError *error = nil;
-            if ([[AVAudioSession sharedInstance] setActive:YES error:&error]) {
-                MoleWorld_Audio_DidReactivate();
-            } else {
-                NSLog(@"[MoleWorld] 音频会话:中断结束后激活失败 %@", error);
-            }
+            MoleWorld_Audio_Activate(0);
         }
     }];
 }
@@ -100,15 +127,10 @@ MoleWorld_Audio_SetCategory(int mix_with_others)
         NSString *category = mix_with_others ? AVAudioSessionCategoryAmbient : AVAudioSessionCategorySoloAmbient;
         NSError *err = nil;
         if (![session setCategory:category error:&err]) {
+            /* 电话等占着时设类别也会被拒。照原版 setMode: 不管结果,用原来的类别接着激活 */
             NSLog(@"[MoleWorld] 音频会话:设类别 %@ 失败 %@", category, err);
-            return;
         }
-        err = nil;
-        if (![session setActive:YES error:&err]) {
-            NSLog(@"[MoleWorld] 音频会话:激活 %@ 失败 %@", category, err);
-            return;
-        }
-        MoleWorld_Audio_DidReactivate();
+        MoleWorld_Audio_Activate(0);
     }
 }
 

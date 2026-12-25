@@ -196,6 +196,8 @@ thread_local! {
     // 底部 toast 文本(最近一次操作反馈);删本地存档的二次确认待定态。
     static TOAST: RefCell<String> = const { RefCell::new(String::new()) };
     static PENDING_RESET: Cell<bool> = const { Cell::new(false) };
+    // [2026-12-24 第二十轮] 上一次点「要再点一次确认」的按钮的时刻,见 confirm_too_soon。
+    static CONFIRM_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     // [扫描修 2026-09-15] toast 版本号:动作自己写了 toast 时,handle_touch 不再用「已执行」覆盖。
     static TOAST_GEN: Cell<u64> = const { Cell::new(0) };
     // [扫描修 2026-09-15] 开发工具不可回退动作(时间旅行/快照恢复)的二次确认待定态:0=无,其余=动作编码。
@@ -1050,6 +1052,14 @@ fn in_rect(x: f32, y: f32, r: CGRect) -> bool {
         && y <= r.origin.y + r.size.height
 }
 
+/// 离上一次点确认类按钮不到 0.8 秒:是双击或连点,提示都还没看见,不能当成确认(否则双击一下就把存档连备份全删了)。
+fn confirm_too_soon() -> bool {
+    let now = std::time::Instant::now();
+    CONFIRM_AT
+        .with(|c| c.replace(Some(now)))
+        .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(800))
+}
+
 pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
     if !is_open() {
         return false;
@@ -1096,6 +1106,7 @@ pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
         };
         // 二次确认类:第一次只提示,第二次才执行;点别的按钮则取消所有待确认。
         if matches!(action, Action::ResetLocalSave) {
+            let too_soon = confirm_too_soon();
             if !PENDING_RESET.with(|c| c.get()) {
                 PENDING_RESET.with(|c| c.set(true));
                 PENDING_DEV.with(|c| c.set(0));
@@ -1106,8 +1117,12 @@ pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
                 rebuild(env);
                 return true;
             }
+            if too_soon {
+                return true;
+            }
             PENDING_RESET.with(|c| c.set(false)); // 已确认,下面真删
         } else if let Some((code, prompt)) = dev_confirm(env, action) {
+            let too_soon = confirm_too_soon();
             // [扫描修 2026-09-15] 开发工具里不可回退的动作(时间旅行、快照恢复)同样二次确认。
             if PENDING_DEV.with(|c| c.get()) != code {
                 PENDING_DEV.with(|c| c.set(code));
@@ -1116,6 +1131,9 @@ pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
                 log!("[MOLEMENU] 二次确认待定:{}", prompt);
                 set_toast(prompt);
                 rebuild(env);
+                return true;
+            }
+            if too_soon {
                 return true;
             }
             PENDING_DEV.with(|c| c.set(0)); // 已确认,下面真执行
@@ -1249,6 +1267,21 @@ fn run_action(env: &mut Environment, action: Action) {
             }
             let s = sel(env, method);
             let _: () = msg_send(env, (obj, s));
+            // [2026-12-24 第二十轮] 原版这两个方法只换贴图、萤火虫和音乐;整片夜色(NightLayer,标签 0x1818)的明暗在
+            // -[CommonEffectController innerupdate4DayNight:]@0x321f00 后半段,半小时才走一次:点「切回白天」以后村庄还是黑的。
+            // 照它的写法补发一次:6 = 全夜(0x322086),-1 = 收起(0x3220b0)。
+            if class == "CommonEffectController" {
+                let wm = game_singleton(env, "WrapperManager", "sharedManager");
+                let s = sel(env, "currentVillageLayer");
+                let village: id = msg_send(env, (wm, s));
+                let s = sel(env, "getChildByTag:");
+                let night: id = msg_send(env, (village, s, 0x1818i32));
+                if night != nil {
+                    let level: i32 = if method == "formDayToNight" { 6 } else { -1 };
+                    let s = sel(env, "addShowNightComingEffect:");
+                    let _: () = msg_send(env, (night, s, level));
+                }
+            }
             log!("[MOLEMENU] {} {}", class, method);
         }
         Action::CloseSummoned => {
@@ -1705,6 +1738,15 @@ pub(crate) fn summon_class(env: &mut Environment, name: &str, z: i32) {
         set_toast("召唤失败:当前没有运行中的场景".to_string());
         return;
     }
+    // [2026-12-24 第二十轮] 上一次召唤的层还挂着就先收掉:「关闭召唤层」只记得最后一个,GM 面板自己又没有关闭键,
+    // 接着召唤别的层以后它就一直盖在村庄上、照样吃点击,只能重启。放在 alloc 之前,旧层先卸掉自己的贴图,不影响新层加载。
+    let prev = LAST_SUMMONED.with(|c| c.replace(nil));
+    if prev != nil {
+        let remove = sel(env, "removeFromParentAndCleanup:");
+        let cleanup: bool = true;
+        let _: () = msg_send(env, (prev, remove, cleanup));
+        release(env, prev);
+    }
     let alloc = sel(env, "alloc");
     let obj: id = msg_send(env, (cls, alloc));
     let init = sel(env, "init");
@@ -1716,11 +1758,7 @@ pub(crate) fn summon_class(env: &mut Environment, name: &str, z: i32) {
     }
     let add = sel(env, "addChild:z:");
     let _: () = msg_send(env, (scene, add, obj, z));
-    // 追踪最近召唤层供「关闭召唤层」用:retain 持有防被回收;替换旧的先 release(避免泄漏)。
-    let prev = LAST_SUMMONED.with(|c| c.get());
-    if prev != nil {
-        release(env, prev);
-    }
+    // 追踪最近召唤层供「关闭召唤层」用:retain 持有防被回收。
     retain(env, obj);
     LAST_SUMMONED.with(|c| c.set(obj));
     // [2026-09-16] G-06 抵消 alloc/init 的 +1。原来从不释放:场景(addChild)和 LAST_SUMMONED 各持一份后
@@ -1778,6 +1816,13 @@ fn mini_game(env: &mut Environment, id_: i32) {
         log!("[MOLEMENU] 拒绝岛上试玩左左右右(免得试玩成绩写进岛上前三名)");
         return;
     }
+    // [2026-12-24 第二十轮] 占卜屋只在主村有。岛上取不到奖池,8 秒超时(-[MiniGameManager onGetDivineDataListFailed]@0xf49bc)只恢复
+    //   GameManager,NewGameManager 停在模式 5、isInteractEnabled=0,整座岛从此点不动,只能重开。
+    if id_ == 7 && outside_main_village(env).is_some() {
+        set_toast("占卜屋在自己的庄园里:请先回庄园再进".to_string());
+        log!("[MOLEMENU] 拒绝岛上进占卜屋");
+        return;
+    }
     // [2026-10-04 第八轮收尾] 物品还在摆放(编辑层挂在场景上)时不召唤。原版各入口这时都先问 [EditMenuLayer isActive]
     //   (@0x4d4bc,parent 非空即真;小游戏入口 -[GamePlayGoView showWithTarget:selector:gameId:] 0xdec54,建造/好友/邮件按钮等共 22 处)
     //   并拒绝,菜单直接 startMiniGame: 绕过了这道门:占卜「拿走所有奖励」后还没摆完的奖品会被新开一局的
@@ -1785,6 +1830,22 @@ fn mini_game(env: &mut Environment, id_: i32) {
     //   菜单触摸在运行循环里处理,不在帧栈上,可以发消息;sharedInstance 原版各入口也是直接调的。
     if refuse_while_placing(env, &format!("小游戏 {}", id_)) {
         return;
+    }
+    // [2026-12-24 第二十轮] 在别人的庄园里(模式 0、6)不召唤。startMiniGame:…@0xf3e34 不看当前模式,退出时 endMiniGame@0xf4840
+    //   一律写回 1;而存档只靠模式 0、6 认出“眼前是别人的地图”(0x7ca86、0x76880、0x7689e),写成 1 以后定时存档、切后台就把
+    //   别人的地图存进自己的 map.dat,回家后自己的建筑全没了。已经在小游戏里(5)再开一个,两层选关会叠在一起。
+    match crate::mole_dev::wrapper_game_mode(env) {
+        mode @ (-1 | 0 | 6) => {
+            log!("[MOLEMENU] 拒绝小游戏 {}:不在自己的庄园(模式 {})", id_, mode);
+            set_toast("请先回到自己的庄园,再从修改器进小游戏".to_string());
+            return;
+        }
+        5 => {
+            log!("[MOLEMENU] 拒绝小游戏 {}:已经在小游戏里", id_);
+            set_toast("请先退出正在玩的小游戏".to_string());
+            return;
+        }
+        _ => {}
     }
     // [2026-12-24 第二十轮] 枯萎提示、任务等弹层开着时也不召唤:原版这时点不到建筑([WrapperManager isLogicLayersOpen]
     //   @0x260b84)。占卜屋若带着弹层进去,出来后 Porter 拒绝上手,抽到的奖品一件都摆不出来就没了。

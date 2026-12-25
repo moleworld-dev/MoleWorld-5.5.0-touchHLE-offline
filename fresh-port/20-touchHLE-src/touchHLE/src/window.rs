@@ -1225,6 +1225,10 @@ impl Window {
         // 用 iOS 17 以后的 SDK 编译时,不写这个键等于 true:点击改走 SDL_SendMouseButton,位置按点算(我们按像素换算,iPad 上落在一半处),
         // 在 Mac 上直接跑 iPad 版时还会收不到抬起(上游 SDL #11131)。
         sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
+        // [2026-12-24 第二十轮] Windows:SDL 默认把系统输入法的候选框藏起来、等程序自己画,我们没画,改昵称、搜好友打中文时
+        // 只能盲打。这个提示只有 Windows 认,窗口第一次拿到焦点时读一次,所以在建窗之前设。
+        #[cfg(windows)]
+        sdl2::hint::set("SDL_IME_SHOW_UI", "1");
 
         // SDL2 disables the screen saver by default, but iPhone OS enables
         // the idle timer that triggers sleep by default, so we turn it back on
@@ -1878,6 +1882,7 @@ impl Window {
                 }
                 E::KeyDown {
                     keycode: Some(sdl2::keyboard::Keycode::T),
+                    repeat: false,
                     ..
                 } if !MOLE_TEXT_INPUT_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => {
                     // 菜单打开后 uikit.rs 会吞掉 Move/Up,先抬起虚拟双指,免得游戏里残留按住的触点。
@@ -2447,6 +2452,7 @@ impl Window {
                 // would pop the menu instead of inserting the character.
                 E::KeyDown {
                     keycode: Some(sdl2::keyboard::Keycode::T),
+                    repeat: false, // 按住不放时系统会一直重发,菜单会一开一关闪个不停
                     ..
                 } if !MOLE_TEXT_INPUT_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => {
                     echo!("T pressed, toggling MoleWorld debug menu.");
@@ -3139,6 +3145,17 @@ impl Window {
         }
 
         let gl_ctx = self.window.gl_create_context()?;
+        // [2026-12-24 第二十轮] 没装显卡驱动的电脑、远程桌面只有 OpenGL 1.1:SDL 要不到 2.1 就退回 1.1 还算成功,要到第一次
+        // 用离屏画布才崩,弹出来是一句英文。这里就当没建起来,让 create_gles1_ctx 弹中文说明。没有这个函数本来也玩不了。
+        #[cfg(windows)]
+        if matches!(version, GLVersion::GL21Compat)
+            && self
+                .video_ctx
+                .gl_get_proc_address("glGenFramebuffersEXT")
+                .is_null()
+        {
+            return Err("only OpenGL 1.1 is available".to_string());
+        }
 
         // [MoleWorld] macOS 26 的窗口服务器对【未同步上屏】的 GL 窗口(尤其独立 Space + 高频刷新)
         // 会合成出闪烁(渲染内容平滑、上屏却闪)。MOLE_VSYNC 让 swap 同步到显示器刷新来消除:
@@ -3811,7 +3828,7 @@ pub fn show_error_messagebox(window: Option<&Window>, error_message: &str) {
     let log_hint = if cfg!(any(target_os = "ios", target_os = "android")) {
         "请在「文件」App 里找到摩尔庄园HD 文件夹,把 touchHLE_log.txt(重开游戏后是 touchHLE_log.prev.txt)发给开发者。"
     } else {
-        "请把游戏文件夹里的 touchHLE_log.txt(重开游戏后是 touchHLE_log.prev.txt)发给开发者。"
+        "请点「打开日志所在文件夹」,把里面的 touchHLE_log.txt(重开游戏后是 touchHLE_log.prev.txt)发给开发者。"
     };
     let Ok(clicked_button) = messagebox::show_message_box(
         messagebox::MessageBoxFlag::ERROR,
