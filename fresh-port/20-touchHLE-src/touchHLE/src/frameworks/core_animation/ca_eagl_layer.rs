@@ -206,6 +206,45 @@ fn overlay_is_ignorable(env: &mut Environment, layer: id, screen: CGSize) -> boo
     true
 }
 
+/// 调试用(`dev layers`):列出各窗口的图层树,找是什么盖在游戏画面上、让它不能直接上屏。
+pub fn describe_layers(env: &mut Environment) -> String {
+    fn walk(env: &mut Environment, layer: id, depth: usize, out: &mut String) {
+        let host = env.objc.borrow::<CALayerHostObject>(layer).clone();
+        let owner: id = msg![env; layer delegate];
+        let owner = if owner == nil { layer } else { owner };
+        let class = ObjC::read_isa(owner, &env.mem);
+        let name = env.objc.try_get_class_name(class).unwrap_or("?").to_string();
+        let (o, s) = (host.bounds.origin, host.bounds.size);
+        out.push_str(&format!(
+            "\n{}{} 位置({:.0},{:.0}) 大小{:.0}x{:.0} 原点({:.0},{:.0}){}{}{} 透明度{} 内容{} 位图{} 动画{}",
+            "  ".repeat(depth),
+            name,
+            { host.position.x },
+            { host.position.y },
+            { s.width },
+            { s.height },
+            { o.x },
+            { o.y },
+            if host.hidden { " 隐藏" } else { "" },
+            if host.opaque { " 不透明" } else { "" },
+            if host.background_color.is_some() { " 有底色" } else { "" },
+            host.opacity,
+            host.contents != nil,
+            host.cg_context.is_some(),
+            host.animations.len() + host.anonymous_animations.len(),
+        ));
+        for sub in host.sublayers {
+            walk(env, sub, depth + 1, out);
+        }
+    }
+    let mut out = String::new();
+    for window in env.framework_state.uikit.ui_view.ui_window.windows.clone() {
+        let layer: id = msg![env; window layer];
+        walk(env, layer, 0, &mut out);
+    }
+    out
+}
+
 /// 带 90° 旋转的根视图是否也认作能直接上屏的全屏层。`MOLE_FASTPATH=0` 关闭,画面有疑问时用来对照。
 fn accept_rotated_layer() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

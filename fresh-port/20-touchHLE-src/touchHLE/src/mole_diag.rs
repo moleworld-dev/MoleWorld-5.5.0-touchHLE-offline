@@ -593,7 +593,8 @@ pub fn next_inject() -> Option<Inject> {
         }
         // [2026-10-29] `ftext <文字>`:往 SDL 队列压一个 SDL_TEXTINPUT(和键盘/输入法上屏同一个事件),走 window.rs →
         // 输入框 handle_text,含委托拒收分支。命令行按空白切分,所以文字里的 `\s` 当一个空格(`ftext \s` = 单个空格);
-        // 最多 31 字节(SDL_TextInputEvent.text 定长 32)。`fbksp`:压一个退格键按下(SDL_KEYDOWN Backspace)。
+        // 最多 31 字节(SDL_TextInputEvent.text 定长 32)。`fbksp [次数]`:压退格键按下(SDL_KEYDOWN Backspace),
+        // 写了次数就一轮里连压几个(输入法一次清空拼音)。
         Some("ftext") => {
             let text = it.next()?.replace("\\s", " ");
             let bytes = text.as_bytes();
@@ -637,14 +638,17 @@ pub fn next_inject() -> Option<Inject> {
             None
         }
         Some("fbksp") => {
-            unsafe {
-                let mut ev: sdl2::sys::SDL_Event = std::mem::zeroed();
-                ev.key.type_ = sdl2::sys::SDL_EventType::SDL_KEYDOWN as u32;
-                ev.key.keysym.scancode = sdl2::sys::SDL_Scancode::SDL_SCANCODE_BACKSPACE;
-                ev.key.keysym.sym = sdl2::sys::SDL_KeyCode::SDLK_BACKSPACE as i32;
-                sdl2::sys::SDL_PushEvent(&mut ev);
+            let times: u32 = it.next().and_then(|n| n.parse().ok()).unwrap_or(1).min(64);
+            for _ in 0..times {
+                unsafe {
+                    let mut ev: sdl2::sys::SDL_Event = std::mem::zeroed();
+                    ev.key.type_ = sdl2::sys::SDL_EventType::SDL_KEYDOWN as u32;
+                    ev.key.keysym.scancode = sdl2::sys::SDL_Scancode::SDL_SCANCODE_BACKSPACE;
+                    ev.key.keysym.sym = sdl2::sys::SDL_KeyCode::SDLK_BACKSPACE as i32;
+                    sdl2::sys::SDL_PushEvent(&mut ev);
+                }
             }
-            log_line("INJECT fbksp(SDL_KEYDOWN Backspace)");
+            log_line(&format!("INJECT fbksp(SDL_KEYDOWN Backspace){} 次", times));
             None
         }
         // [2026-10-06 第十轮 R10-A3] `lowmem`:往 SDL 队列压一个 SDL_APP_LOWMEMORY(与 iOS/安卓系统低内存警告同一个事件),
