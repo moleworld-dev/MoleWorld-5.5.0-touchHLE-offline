@@ -25,7 +25,7 @@ use crate::mem::Mem;
 
 /// VFPExpandImm (ARM ARM A7.5.1): expand an 8-bit immediate to f32 / f64 bits.
 /// f32 = sign : NOT(b6) : b6×5 : imm8<5:0> : Zeros(19).
-fn vfp_expand_imm32(imm8: u32) -> u32 {
+pub(super) fn vfp_expand_imm32(imm8: u32) -> u32 {
     let sign = (imm8 >> 7) & 1;
     let b6 = (imm8 >> 6) & 1;
     let mut bits = sign << 31;
@@ -35,7 +35,7 @@ fn vfp_expand_imm32(imm8: u32) -> u32 {
     bits |= (imm8 & 0x3f) << 19;
     bits
 }
-fn vfp_expand_imm64(imm8: u32) -> u64 {
+pub(super) fn vfp_expand_imm64(imm8: u32) -> u64 {
     let sign = ((imm8 >> 7) & 1) as u64;
     let b6 = ((imm8 >> 6) & 1) as u64;
     let mut bits = sign << 63;
@@ -839,7 +839,7 @@ fn fp_to_u32(f: f64) -> u32 {
 /// NEON modified-immediate expansion (AdvSIMDExpandImm, A7.4.6) for the cmode/op
 /// combinations the game uses (chiefly cmode=0000 → I32, and the all-zero case).
 /// Returns (imm64 replicated into the doubleword, recognised?).
-fn neon_modimm(cmode: u32, op: u32, imm8: u32) -> (u64, bool) {
+pub(super) fn neon_modimm(cmode: u32, op: u32, imm8: u32) -> (u64, bool) {
     let b = imm8 as u64;
     let rep32 = |x: u64| x | (x << 32);
     match (cmode >> 1, cmode & 1, op) {

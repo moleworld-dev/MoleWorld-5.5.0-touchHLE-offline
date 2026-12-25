@@ -67,7 +67,7 @@ impl InterpreterCpu {
     // ===================================================================
 
     /// ThumbExpandImm_C (ARM ARM A6.3.2). Returns (imm32, carry_out).
-    fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> (u32, bool) {
+    pub(super) fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> (u32, bool) {
         if (imm12 >> 10) & 0b11 == 0 {
             // imm12[11:10] == 00 — simple zero-extended forms.
             let imm8 = imm12 & 0xff;
