@@ -44,37 +44,57 @@ public:
   touchHLE_Mem *mem = nullptr;
   std::uint64_t ticks_remaining;
   uint32_t halting_svc;
+  // Set once a memory error has been reported during the current run. On x86-64
+  // execution doesn't stop immediately (see the DynarmicWrapper constructor), so
+  // ignore any further accesses until it does, rather than reporting them too.
+  bool memory_aborted = false;
 
 private:
+  void MemoryAbort() {
+    memory_aborted = true;
+    cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+  }
   std::uint8_t MemoryRead8(VAddr vaddr) override {
+    if (memory_aborted) {
+      return 0;
+    }
     bool error;
     auto value = touchHLE_cpu_read_u8(mem, vaddr, &error);
     if (error) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+      MemoryAbort();
     }
     return value;
   }
   std::uint16_t MemoryRead16(VAddr vaddr) override {
+    if (memory_aborted) {
+      return 0;
+    }
     bool error;
     auto value = touchHLE_cpu_read_u16(mem, vaddr, &error);
     if (error) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+      MemoryAbort();
     }
     return value;
   }
   std::uint32_t MemoryRead32(VAddr vaddr) override {
+    if (memory_aborted) {
+      return 0;
+    }
     bool error;
     auto value = touchHLE_cpu_read_u32(mem, vaddr, &error);
     if (error) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+      MemoryAbort();
     }
     return value;
   }
   std::uint64_t MemoryRead64(VAddr vaddr) override {
+    if (memory_aborted) {
+      return 0;
+    }
     bool error;
     auto value = touchHLE_cpu_read_u64(mem, vaddr, &error);
     if (error) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+      MemoryAbort();
     }
     return value;
   }
@@ -90,23 +110,23 @@ private:
   }
 
   void MemoryWrite8(VAddr vaddr, std::uint8_t value) override {
-    if (touchHLE_cpu_write_u8(mem, vaddr, value)) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+    if (!memory_aborted && touchHLE_cpu_write_u8(mem, vaddr, value)) {
+      MemoryAbort();
     }
   }
   void MemoryWrite16(VAddr vaddr, std::uint16_t value) override {
-    if (touchHLE_cpu_write_u16(mem, vaddr, value)) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+    if (!memory_aborted && touchHLE_cpu_write_u16(mem, vaddr, value)) {
+      MemoryAbort();
     }
   }
   void MemoryWrite32(VAddr vaddr, std::uint32_t value) override {
-    if (touchHLE_cpu_write_u32(mem, vaddr, value)) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+    if (!memory_aborted && touchHLE_cpu_write_u32(mem, vaddr, value)) {
+      MemoryAbort();
     }
   }
   void MemoryWrite64(VAddr vaddr, std::uint64_t value) override {
-    if (touchHLE_cpu_write_u64(mem, vaddr, value)) {
-      cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+    if (!memory_aborted && touchHLE_cpu_write_u64(mem, vaddr, value)) {
+      MemoryAbort();
     }
   }
 
@@ -120,6 +140,9 @@ private:
   }
   bool MemoryWriteExclusive32(VAddr addr, std::uint32_t value,
                               std::uint32_t expected) override {
+    if (memory_aborted) {
+      return true;
+    }
     // As long as we stay single threaded on the host side,
     // this implementation is OK
     // TODO: revisit once (if) we switch to a host multi-threading
@@ -232,8 +255,19 @@ public:
     user_config.coprocessors[15] = std::make_shared<ArmDynarmicCP15>();
     mon = std::make_unique<Dynarmic::ExclusiveMonitor>(1);
     user_config.global_monitor = mon.get();
-    // TODO: only do this in debug builds? it's probably expensive
+    // This makes execution stop right at a bad (null page) access, so that the
+    // PC in the crash log is accurate. On AArch64, dynarmic only checks it on the
+    // slow path (memory callbacks), so it costs nothing. On x86-64, however, it
+    // also disables the A32GetSetElimination pass (see
+    // backend/x64/a32_interface.cpp in dynarmic), so every guest register access
+    // goes to memory. Leave it off there: bad accesses are still fatal, but
+    // execution only stops at the next SVC, dispatcher call or end of time slice,
+    // so the PC in the crash log will be a bit too late.
+#if defined(__x86_64__) || defined(_M_X64)
+    user_config.check_halt_on_memory_access = false;
+#else
     user_config.check_halt_on_memory_access = true;
+#endif
     if (direct_memory_access_ptr) {
       // Allow fast accesses to all pages other than the null page, which will
       // fall back to a memory callback, which will then abort execution.
@@ -281,6 +315,7 @@ public:
 
   std::int32_t run_or_step(touchHLE_Mem *mem, std::uint64_t *ticks) {
     env.mem = mem;
+    env.memory_aborted = false;
     Dynarmic::HaltReason hr;
     if (ticks) {
       env.ticks_remaining = *ticks;

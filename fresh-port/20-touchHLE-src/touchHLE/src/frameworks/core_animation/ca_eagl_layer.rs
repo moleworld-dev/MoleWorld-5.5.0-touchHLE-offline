@@ -356,13 +356,15 @@ fn ios_find_fullscreen_eagl_layer(env: &mut Environment) -> id {
     layer
 }
 
-/// 带 90° 旋转的根视图是否也认作能直接上屏的全屏层。`MOLE_FASTPATH=0` 关闭、`=1` 打开。
+/// 带 90° 旋转的根视图是否也认作能直接上屏的全屏层。`MOLE_FASTPATH=0` 关闭,画面有疑问时用来对照。
 #[cfg(not(target_os = "ios"))]
 fn accept_rotated_layer() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("MOLE_FASTPATH") {
         Ok(value) => value != "0",
-        Err(_) => cfg!(target_os = "android"),
+        // [2026-12-24 省电] 电脑上也直接上屏。经合成器每帧要整屏读回内存、逐像素改一遍、再整屏传回显卡,还要来回切两次
+        // 图形上下文;同机同时跑,直接上屏少用约三成处理器时间,帧率不变。
+        Err(_) => !cfg!(target_os = "ios"),
     })
 }
 

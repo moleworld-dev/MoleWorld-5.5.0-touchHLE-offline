@@ -70,10 +70,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())setDelegate:(id)delegate {
     if delegate == nil {
-        env.framework_state.uikit.ui_accelerometer.delegate = None;
+        if env.framework_state.uikit.ui_accelerometer.delegate.take().is_some() {
+            env.on_parent_stack_in_coroutine(|window, _| window.set_accelerometer_enabled(false));
+        }
     } else {
         if env.framework_state.uikit.ui_accelerometer.delegate != Some(delegate) {
-            env.window().print_accelerometer_notice(&env.options);
+            env.on_parent_stack_in_coroutine(|window, options| {
+                window.set_accelerometer_enabled(true);
+                window.print_accelerometer_notice(options);
+            });
         }
         env.framework_state.uikit.ui_accelerometer.delegate = Some(delegate);
     }

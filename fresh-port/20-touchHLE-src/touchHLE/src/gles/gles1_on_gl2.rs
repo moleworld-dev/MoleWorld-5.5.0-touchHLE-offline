@@ -428,8 +428,12 @@ impl GLESContext for GLES1OnGL2Context {
         unsafe {
             window.make_gl_context_current(&self.gl_ctx);
         }
-        gl21::load_with(|s| window.gl_get_proc_address(s));
-        self.is_loaded = true;
+        // [2026-12-24 省电] 取到的函数地址与当前上下文无关,每个上下文取一次就够;Windows 的规范没有这个保证,照旧每次取。
+        // 有弹窗、输入框时每帧要在两个上下文之间来回切,原来每次都把 583 个函数重查一遍。
+        if !self.is_loaded || cfg!(windows) {
+            gl21::load_with(|s| window.gl_get_proc_address(s));
+            self.is_loaded = true;
+        }
         // 【不要绑定非 0 VAO】我们请求 2.1 Compatibility 上下文;NVIDIA/AMD/Intel
         // 会把它兑现成 4.x 兼容上下文,而兼容上下文本就有默认 VAO 0,且默认 VAO 0
         // 完整支持 client-side 顶点数组(present.rs 的 splash 四边形与整个游戏渲染
@@ -455,8 +459,10 @@ impl GLESContext for GLES1OnGL2Context {
         }
 
         make_current_fn(&self.gl_ctx);
-        gl21::load_with(&mut *loader_fn);
-        self.is_loaded = true;
+        if !self.is_loaded || cfg!(windows) {
+            gl21::load_with(&mut *loader_fn);
+            self.is_loaded = true;
+        }
         // 见上方 make_current 的说明:不绑定非 0 VAO,依赖兼容上下文的默认 VAO 0
         // (NVIDIA 上 client-array + 非默认 VAO 会原生 segfault)。
 

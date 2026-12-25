@@ -308,9 +308,11 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     public void enableSensor(int sensortype, boolean enabled) {
         // TODO: This uses getDefaultSensor - what if we have >1 accels?
         if (enabled) {
+            // [MoleWorld 2026-12-24 省电] 这个监听器全程开着,只用来发现屏幕转了 180 度;游戏读加速度走原生传感器接口。
+            // 每秒醒 5 次就够,不用 SENSOR_DELAY_GAME 的 50 次。
             mSensorManager.registerListener(this,
                             mSensorManager.getDefaultSensor(sensortype),
-                            SensorManager.SENSOR_DELAY_GAME, null);
+                            SensorManager.SENSOR_DELAY_NORMAL, null);
         } else {
             mSensorManager.unregisterListener(this,
                             mSensorManager.getDefaultSensor(sensortype));

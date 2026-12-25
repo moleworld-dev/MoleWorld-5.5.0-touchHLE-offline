@@ -486,6 +486,14 @@ fn substitute_classes(
         // analytics. Several of its methods crash under HLE (null strings into
         // to_rust_string, etc). Faking it skips analytics cleanly.
         || name == "TDGAUtility"
+        // [2026-12-24 省电] TalkingData 游戏统计剩下的五个公开入口,游戏只通过它们调用统计。不伪造的话,
+        // -[TDGANetwork timerMethod:] 每 60 秒在主线程把没发出去的统计事件重写一遍盘(两个文件,都要落盘),
+        // 村里、岛上每分钟卡一下;每 3 分钟还联网上报一次,离线必失败。五个类都没有子类、没有分类,
+        // 返回值游戏只存着再往上发消息,变成空操作不影响玩法。SDK 内部的类仍不能按前缀一锅端(见上)。
+        || matches!(
+            name,
+            "TalkingDataGA" | "TDGAAccount" | "TDGAMission" | "TDGAItem" | "TDGAVirtualCurrency"
+        )
         // iRate: "please rate this app" nag library. Not gameplay. Its +load
         // runs -[iRate localizedStringForKey:] which needs NSBundle bundle
         // loading we don't support; faking the class skips it entirely.

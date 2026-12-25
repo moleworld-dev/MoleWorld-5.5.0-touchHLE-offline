@@ -938,6 +938,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     let res = from_rust_string(env, res);
     let res = autorelease(env, res);
 
+    // [MoleWorld] 上面造出来的已经是 _touchHLE_NSString,接收者就是 NSString 时直接返回它;
+    // 再走 stringWithString: 只会逐码元拷出一个一模一样的新对象,自动释放池里也多挂一个。
+    if this == env.objc.get_known_class("NSString", &mut env.mem) {
+        return res;
+    }
+
     // This will return _touchHLE_NSString or _touchHLE_NSMutableString
     msg![env; this stringWithString:res]
 }

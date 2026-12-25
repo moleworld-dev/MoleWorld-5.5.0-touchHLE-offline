@@ -46,6 +46,7 @@ use crate::mach_o::{MachO, SectionType};
 use crate::mem::{ConstVoidPtr, GuestUSize, Mem, MutPtr, MutVoidPtr, Ptr};
 use crate::objc::{nil, ClassExports, ObjC};
 use crate::Environment;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
 pub use dylib_list::DYLIB_LIST;
@@ -218,7 +219,7 @@ fn encode_a32_svc(imm: u32) -> u32 {
     assert!(imm & 0xff000000 == 0);
     imm | 0xef000000
 }
-fn encode_a32_ret() -> u32 {
+pub fn encode_a32_ret() -> u32 {
     0xe12fff1e
 }
 fn encode_a32_trap() -> u32 {
@@ -249,7 +250,8 @@ pub struct Dyld {
     return_to_host_routine: Option<GuestFunction>,
     thread_exit_routine: Option<GuestFunction>,
     constants_to_link_later: Vec<(MutPtr<ConstVoidPtr>, &'static HostConstant)>,
-    non_lazy_host_functions: HashMap<&'static str, GuestFunction>,
+    /// 键只来自 [Self::create_proc_address_no_inval] 在导出表里查到的静态名字。
+    non_lazy_host_functions: FxHashMap<&'static str, GuestFunction>,
 }
 
 impl Dyld {
@@ -278,7 +280,7 @@ impl Dyld {
             return_to_host_routine: None,
             thread_exit_routine: None,
             constants_to_link_later: Vec::new(),
-            non_lazy_host_functions: HashMap::new(),
+            non_lazy_host_functions: FxHashMap::default(),
         }
     }
 
@@ -934,7 +936,9 @@ impl Dyld {
     /// Returns an already-created proc-address trampoline for `symbol`, if one
     /// exists, without creating a new one or touching the i-cache.
     fn lookup_cached_proc_address(&self, symbol: &str) -> Option<GuestFunction> {
-        let &(symbol, _) = search_host_dylibs(|dylib| dylib.function_exports, symbol)?;
+        // PERF: 直接查表。以前先拿名字去宿主库的导出表里逐条比字符串,换成静态名字再来查;表里的键
+        // 本来就是那些静态名字(见 create_proc_address_no_inval),查到查不到结果都一样。热路径是
+        // -[NSObject methodForSelector:]:"_objc_msgSend" 排在全部 libc 导出之后,每次要先比四百多条。
         self.non_lazy_host_functions.get(symbol).copied()
     }
 

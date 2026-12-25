@@ -42,8 +42,15 @@ impl State {
         layer: id,
     ) -> CALayerHostObject {
         // Clone given layer
-        let original = env.objc.borrow::<CALayerHostObject>(layer);
+        // [2026-12-24 省电] 游戏画面的像素(整屏几兆)不跟着复制:合成时直接从原图层上传(见 composite_layer_recursive),
+        // 这里只要知道有没有。
+        let original = env.objc.borrow_mut::<CALayerHostObject>(layer);
+        let presented_pixels = original.presented_pixels.take();
         let mut presentation = original.clone();
+        presentation.presented_pixels = presented_pixels
+            .as_ref()
+            .map(|&(_, width, height)| (Vec::new(), width, height));
+        original.presented_pixels = presented_pixels;
 
         // Loop over all animations and set the presentation layer's values
         let named_animations: Vec<(Option<String>, id)> = presentation

@@ -4,6 +4,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 use super::{GuestUSize, VAddr, PAGE_SIZE};
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -257,6 +258,30 @@ mod collections {
         }
     }
 
+    /// Like [ChunkMap], but only supports exact lookups by base address.
+    ///
+    /// 堆里正在使用的块只会按起始地址精确存取,用不到有序区间查询,所以拿哈希表存:guest 每次
+    /// malloc/free 都要动它一次,块一多,有序树每次都得走好几层节点。空闲块要找相邻的块合并,
+    /// 仍然用 [ChunkMap]。分配到哪个地址只由空闲块那张表决定,换掉这张表不影响地址。
+    #[derive(Default, Debug)]
+    pub struct UsedChunkTable {
+        chunks: FxHashMap<VAddr, NonZeroU32>,
+    }
+    impl UsedChunkTable {
+        #[inline(always)]
+        pub fn insert(&mut self, Chunk { base, size }: Chunk) {
+            assert!(self.chunks.insert(base, size).is_none());
+        }
+        #[inline(always)]
+        pub fn remove_with_base(&mut self, base: VAddr) -> Option<Chunk> {
+            self.chunks.remove(&base).map(|size| Chunk { base, size })
+        }
+        #[inline(always)]
+        pub fn get_size_with_base(&self, base: VAddr) -> Option<NonZeroU32> {
+            self.chunks.get(&base).copied()
+        }
+    }
+
     #[derive(Debug)]
     pub struct SizeBucketedChunkMap {
         min_chunk_size: u32,
@@ -404,12 +429,12 @@ mod collections {
         }
     }
 }
-use collections::{ChunkMap, SizeBucketedChunkMap};
+use collections::{ChunkMap, SizeBucketedChunkMap, UsedChunkTable};
 
 /// Tracks which memory is in use and makes allocations from it.
 #[derive(Debug)]
 pub struct HeapAllocator {
-    used_chunks: ChunkMap,
+    used_chunks: UsedChunkTable,
     unused_chunks: SizeBucketedChunkMap,
     // These are chunks that are managed by an external allocator
     external_chunks: ChunkMap,
@@ -486,10 +511,12 @@ impl HeapAllocator {
 
     /// This is used for realloc
     pub fn find_allocated_size(&mut self, base: VAddr) -> GuestUSize {
-        if let Some(size) = self.external_chunks.get_size_with_base(base) {
-            return size.get();
-        }
-        let Some(size) = self.used_chunks.get_size_with_base(base) else {
+        // 绝大多数是堆里的小块,先查 used_chunks。两张表的地址不会重叠,先后不影响结果。
+        let Some(size) = self
+            .used_chunks
+            .get_size_with_base(base)
+            .or_else(|| self.external_chunks.get_size_with_base(base))
+        else {
             panic!("Can't find {base:#x}, unknown allocation!");
         };
         size.get()
@@ -498,12 +525,12 @@ impl HeapAllocator {
     /// Returns the size of the freed chunk so it can be zeroed if desired
     #[must_use]
     pub fn free(&mut self, vm: &mut VMAllocator, base: VAddr) -> GuestUSize {
-        if let Some(freed) = self.external_chunks.remove_with_base(base) {
-            vm.deallocate(freed.base, freed.size.get());
-            return freed.size.get();
-        }
-
+        // 先后顺序见 find_allocated_size。
         let Some(freed) = self.used_chunks.remove_with_base(base) else {
+            if let Some(freed) = self.external_chunks.remove_with_base(base) {
+                vm.deallocate(freed.base, freed.size.get());
+                return freed.size.get();
+            }
             log!("Can't free {:#x}, unknown allocation!", base);
             return 0;
         };

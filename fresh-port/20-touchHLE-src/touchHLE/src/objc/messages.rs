@@ -1432,6 +1432,10 @@ fn objc_msgSend_inner(
                 "TDGAUtility",        // TalkingData 游戏统计
                 "TalkingData",
                 "TalkingDataGA",
+                "TDGAAccount",
+                "TDGAMission",
+                "TDGAItem",
+                "TDGAVirtualCurrency",
                 "TaomeeAnalytics",    // 淘米自家统计
                 "Flurry",             // Flurry 统计
                 "iRate",              // App Store 评分弹窗
