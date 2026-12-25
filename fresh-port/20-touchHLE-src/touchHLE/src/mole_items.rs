@@ -1785,6 +1785,21 @@ fn place_item_route(env: &mut Environment, id: u32) -> Result<String, String> {
     }
 }
 
+/// [2026-12-24 第二十轮] 升级、枯萎提示、任务等弹层开着时不放。-[Porter attachObjectWithHouseLevel:data:]@0x298bc 这时拒绝上手,
+/// 而 -[EditMenuLayer attachWithTarget:…]@0x4caf0(岛上 0x268908)只在模式 9 时改回 1:东西没出来,模式 15 却一直留着,
+/// 之后建造、好友、邮件、种子列表全点不开,要重启。
+fn refuse_if_popup_open(env: &mut Environment) -> Result<(), String> {
+    let wm = shared(env, "WrapperManager", "sharedManager");
+    if wm != nil {
+        let s = sel_of(env, "isLogicLayersOpen");
+        let open: u8 = msg_send(env, (wm, s));
+        if open != 0 {
+            return Err("游戏里还开着弹窗:请先关掉再放置".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// 主村:走原版奖励放置入口 -[VillageMenuLayer onAddIceCreamRewardToMap:(int)]@0x6606c
 /// (即 [[WrapperManager sharedManager] onAddIceCreamRewardToMap:]@0x265bb8 在 curSceneId==1 时转发的目标):
 /// `[GameManager setGameMode:15]` → 写 cuObjectId_(+236)=ID → `addNewObject2Map:ID gift:YES`。
@@ -1810,6 +1825,7 @@ fn place_item_main(env: &mut Environment, item: u32) -> Result<String, String> {
             mode
         ));
     }
+    refuse_if_popup_open(env)?;
     // [2026-10-06 第十轮 R10-C2] 原版放下 gameMode 15 的奖励物时(-[EditMenuLayer onButtonOkSelected:]
     // 0x4f586~0x4f6b4)先看 GameData 这十个活动兑换标志,任一为真就当作「活动兑换领奖」去连服务器确认,
     // 离线 isConnected 为假 → 0x509a8 报错并 onCancelExchange 取消放置(还会重发一次兑换确认)。
@@ -1886,6 +1902,7 @@ fn place_item_island(env: &mut Environment, item: u32) -> Result<String, String>
             mode
         ));
     }
+    refuse_if_popup_open(env)?;
     let cs = sel_of(env, "curScene");
     let scene: id = msg_send(env, (ngm, cs));
     if scene == nil {
