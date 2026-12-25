@@ -2293,6 +2293,7 @@ pub fn camera_center(env: &mut Environment) -> DevResult {
     }
     let s = sel(env, "resetPosAndZoom");
     let _: () = msg_send(env, (layer, s));
+    crate::mole_cheats::village_view_clamp(env, layer);
     log!("[MOLEDEV] VillageLayer resetPosAndZoom");
     Ok("视角已回到进村时的位置和缩放".to_string())
 }

@@ -8755,6 +8755,8 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
                 | "addChild:z:tag:"
                 | "addSubview:" // [宽屏适配·居中偏移 v2] 挂到 EAGLView 上的 UIKit 子视图随根层右移
         ))
+        // [2026-12-24 第二十轮] 宽屏:进村时把镜头夹进可活动范围(见 village_view_clamp)。
+        || (class == "VillageLayer" && sel == "initIconParent")
         // [2026-12-24 第二十轮] 宽屏:拍照相框列表的可见宽(见 photo_list_fit)。
         || (class == "CCTableView"
             && matches!(sel, "tableViewWithDataSource:size:" | "reloadData")
@@ -9809,6 +9811,27 @@ fn photo_list_fit(env: &mut Environment, lr: u32) {
         let _: () = msg_send(env, (table, drag, false));
     }
     env.cpu.regs_mut()[0..4].copy_from_slice(&regs[0..4]);
+}
+
+/// [2026-12-24 第二十轮] 宽屏:进村时把镜头夹进可活动范围。-[VillageLayer resetPosAndZoom]@0x338b8 把初始位置写死在 x=−1438
+/// (按 1024 宽的屏幕定的),而没扩过地的村庄可活动范围只有 x 540~2400(-[VillageLayer setAreas]@0x33bb4)。1664 宽的屏幕
+/// 右边多露出约 700 点,房子全挤在左边;玩家第一次拖地图时原版 checkBounding 一夹,整个画面猛跳一大截。4:3 只差 62 点,不动。
+/// 挂在 initIconParent 上:两条载入路径(0x205dc、0x20a64)都是 resetPosAndZoom → setBkg → initIconParent。夹位置用原版自己的
+/// checkBounding;可活动范围查不到或比屏幕窄时不动。修改器的「视角归位」走同一处。
+pub fn village_view_clamp(env: &mut Environment, layer: id) {
+    let off = ui43_offset_x(env);
+    if layer == nil || off < 1.0 {
+        return;
+    }
+    let s_area = env.objc.register_host_selector("curVisibleArea".to_string(), &mut env.mem);
+    let s_scale = env.objc.register_host_selector("scale".to_string(), &mut env.mem);
+    let s_check = env.objc.register_host_selector("checkBounding".to_string(), &mut env.mem);
+    let area: CGRect = msg_send(env, (layer, s_area));
+    let scale: f32 = msg_send(env, (layer, s_scale));
+    if area.size.width * scale + 0.5 < UI43_W + 2.0 * off || area.size.height * scale + 0.5 < 768.0 {
+        return;
+    }
+    let _: () = msg_send(env, (layer, s_check));
 }
 
 /// [2026-12-24 第二十轮] 宽屏:拍照界面的相机按钮(快门)放回右上角木牌上。-[CameraLayer init]@0xaa2a8 把木牌贴着 winSize
@@ -11545,6 +11568,19 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             _ => {}
         }
         ui43_center_on_enter(env);
+        return false;
+    }
+    if class == "VillageLayer" && sel == "initIconParent" {
+        let saved = [
+            env.cpu.regs()[0],
+            env.cpu.regs()[1],
+            env.cpu.regs()[2],
+            env.cpu.regs()[3],
+        ];
+        village_view_clamp(env, Ptr::from_bits(saved[0]));
+        for (i, v) in saved.iter().enumerate() {
+            env.cpu.regs_mut()[i] = *v;
+        }
         return false;
     }
     if class == "CCTableView" && ui43_mode() {
