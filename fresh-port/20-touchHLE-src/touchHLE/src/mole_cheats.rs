@@ -9494,6 +9494,48 @@ fn fishing_edge_site(lr: u32) -> bool {
     )
 }
 
+/// [2026-12-24 第二十轮] “左左右右”里按背景图宽度或 winSize 摆东西的调用点,返回地址已去 Thumb 位。
+#[inline]
+fn washroom_edge_site(lr: u32) -> bool {
+    matches!(lr, 0x3588a8 | 0x35bd5c | 0x35bdc2)
+}
+
+/// [2026-12-24 第二十轮] “左左右右”小游戏的宽屏位置。返回 true = 消息已在这里完成。
+/// · 右边的粉色卡车摆在“背景图宽 − 100”(-[WashRoomGame setBg]@0x358640):背景换成宽版以后被推到 1746,整辆车跑出屏幕,
+///   只剩背景里的车门洞和台阶。扣掉宽版多出来的宽度,回到 924。
+/// · 海上的三条帆船漂到 winSize.宽 + 船宽 就跳回 −船宽(-[WashRoomGame updateMiniGame:]@0x35ba68),宽屏上在海面中间
+///   凭空消失又凭空冒出来。改成过了真实右边才跳、跳到真实左边外。
+fn washroom_edge_fix(env: &mut Environment, sel: SEL, sb: u32, s: &Ui43FastSels) -> bool {
+    let off = ui43_offset_x(env);
+    if off < 1.0 || !ui43_mode() {
+        return false;
+    }
+    let regs = *env.cpu.regs();
+    match regs[14] & !1u32 {
+        0x3588a8 if sb == s.set_pos => {
+            let x = f32::from_bits(regs[2]);
+            if x > UI43_W {
+                env.cpu.regs_mut()[2] = (x - (WIDE_BG_W - UI43_W)).to_bits();
+            }
+            false
+        }
+        // 只有“过没过右边”这一次读位置要扣掉右移量(stret:r0=缓冲区, r1=船)。
+        0x35bd5c if sb == s.pos => {
+            let boat: id = Ptr::from_bits(regs[1]);
+            let mut p: CGPoint = ui43_inner(env, |env| msg_send(env, (boat, sel)));
+            p.x -= off;
+            env.mem.write(MutPtr::<CGPoint>::from_bits(regs[0]), p);
+            true
+        }
+        0x35bdc2 if sb == s.set_pos => {
+            let x = f32::from_bits(regs[2]);
+            env.cpu.regs_mut()[2] = (x - off).to_bits();
+            false
+        }
+        _ => false,
+    }
+}
+
 thread_local! {
     /// moveFishes: 第一段移动的时长被放大了多少倍;原版第二段用的是同一个时长。
     static FISHING_LEG: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
@@ -9897,9 +9939,11 @@ fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
 /// 没有任何登记对象时只付一次原子读;命中选择子之后才去读寄存器。`from_host` 见 [UI43_ROOTS] 注释。
 /// 返回 true = 消息已在宿主侧完成(不再派发)。
 pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool {
-    // 钓鱼在 init 里就摆好了东西,那时根层还没登记,所以按返回地址另外放行。
-    let fishing = fishing_edge_site(env.cpu.regs()[14] & !1u32);
-    if !fishing && UI43_ROOTS_LEN.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
+    // 钓鱼、左左右右在 init 里就摆好了东西,那时根层还没登记,所以按返回地址另外放行。
+    let lr = env.cpu.regs()[14] & !1u32;
+    let fishing = fishing_edge_site(lr);
+    let washroom = washroom_edge_site(lr);
+    if !fishing && !washroom && UI43_ROOTS_LEN.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
         return false;
     }
     let s = ui43_fast_sels(env);
@@ -9926,6 +9970,9 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
     if fishing && (sb == s.set_pos || sb == s.move_to) {
         fishing_edge_fix(env, sb == s.move_to);
         return false;
+    }
+    if washroom {
+        return washroom_edge_fix(env, sel, sb, &s);
     }
     let kind = if sb == s.pos {
         1
