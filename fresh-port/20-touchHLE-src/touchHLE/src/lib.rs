@@ -512,9 +512,9 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
 
     POPUP_ERRORS.store(options.popup_errors, std::sync::atomic::Ordering::Relaxed);
 
-    // [2026-10-07 第十一轮 R11-H-2] Windows 发行版把日志和存档写在游戏所在文件夹(user_data_base_path 为「.」)。
+    // [2026-10-07 第十一轮 R11-H-2] Windows、Linux 发行版把日志和存档写在游戏所在文件夹(user_data_base_path 为「.」)。
     // 解压到只读位置时存档根本写不进去,继续跑只会在第一次存档时出错,先给中文说明再退出。
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let dir = paths::user_data_base_path();
         let probe = dir.join(".touchhle_write_test");
@@ -522,7 +522,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         let _ = std::fs::remove_file(&probe);
         if !writable {
             return Err(format!(
-                "游戏所在的文件夹({})不能写入,存档也存不进去。请把整个游戏文件夹解压或移动到桌面、D 盘等可以写入的位置后再运行。",
+                "游戏所在的文件夹({})不能写入,存档也存不进去。请把整个游戏文件夹解压或移动到桌面等可以写入的位置后再运行。",
                 std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.to_path_buf()).display()
             ));
         }
