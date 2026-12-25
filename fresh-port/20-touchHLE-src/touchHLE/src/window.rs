@@ -2999,6 +2999,16 @@ impl Window {
                 attr.set_context_profile(sdl2::video::GLProfile::Compatibility);
             }
         }
+        // [2026-12-24 省电] iPhone、iPad:每次上屏都先清空窗口再整屏重画(见 present_frame),不需要上一帧留在画布里,
+        // 也用不到深度。SDL 默认却要求翻页后保留画布(系统每帧把整屏再拷一份),还配一块整屏的深度缓冲(每帧清一遍、
+        // 写回内存一遍),两样都是白白发热。
+        #[cfg(target_os = "ios")]
+        {
+            attr.set_depth_size(0);
+            unsafe {
+                sdl2_sys::SDL_GL_SetAttribute(sdl2_sys::SDL_GLattr::SDL_GL_RETAINED_BACKING, 0);
+            }
+        }
 
         let gl_ctx = self.window.gl_create_context()?;
 
