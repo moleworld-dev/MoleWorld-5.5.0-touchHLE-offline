@@ -10,7 +10,9 @@ package org.touchhle.android;
 
 import android.Manifest;
 import android.annotation.TargetApi;
+import android.app.ActivityManager;
 import android.app.AlarmManager;
+import android.app.ApplicationExitInfo;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -46,6 +48,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -163,8 +166,50 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    private static boolean sLastExitNoted = false;
+    /** 下标是 ApplicationExitInfo 的原因号 */
+    private static final String[] EXIT_REASONS = {"不明", "自己退出", "被信号结束", "内存不足", "Java 崩溃", "原生崩溃", "无响应",
+            "初始化失败", "权限变更", "占资源过多", "玩家划掉或强行停止", "系统用户停用", "依赖的进程没了", "其他"};
+
+    /**
+     * [2026-12-24 第二十轮] 安卓 11 起:把上一次进程是怎么没的补写到那一次的日志末尾。闪退、被系统回收、无响应时宿主来不及写,
+     * 日志停在半路,看不出原因(群里因此误判过)。必须在加载原生库之前调:宿主一开新日志,上一次的就改名成 touchHLE_log.prev.txt。
+     */
+    private void noteLastExit() {
+        if (sLastExitNoted || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return;
+        }
+        sLastExitNoted = true;
+        try {
+            File log = new File(getExternalFilesDir(null), "touchHLE_log.txt");
+            long lastWrite = log.lastModified();
+            if (lastWrite == 0) {
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (ApplicationExitInfo e : getSystemService(ActivityManager.class)
+                    .getHistoricalProcessExitReasons(null, 0, 5)) {
+                if (e.getTimestamp() >= lastWrite - 2000) {
+                    int reason = e.getReason();
+                    sb.insert(0, "[上次退出] " + new Date(e.getTimestamp()) + " 原因=" + reason + " "
+                            + (reason < EXIT_REASONS.length ? EXIT_REASONS[reason] : "其他")
+                            + " 状态=" + e.getStatus() + " 说明=" + e.getDescription()
+                            + " 占内存=" + e.getPss() / 1024 + "MB\n");
+                }
+            }
+            if (sb.length() > 0) {
+                try (OutputStream out = new FileOutputStream(log, true)) {
+                    out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Exception e) {
+            Log.w("touchHLE", "上次退出原因没写成", e);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        noteLastExit();
         super.onCreate(savedInstanceState);
         extendIntoCutout();
         reportOtherAudio();
