@@ -2666,6 +2666,13 @@ impl Window {
             std::thread::sleep(nap);
         };
 
+        // [2026-12-24 第二十轮] 折叠、分屏、改显示大小常发生在后台,尺寸事件在上面的循环里被略过了,回来补做一次
+        // poll_for_events 里那套。
+        if system_sized_canvas() {
+            self.refresh_touch_drag_slop();
+            self.fit_logical_screen_to_canvas();
+            self.log_canvas_size_change();
+        }
         dropped += self.discard_pending_input();
         self.enable_event_polling = true;
         // 让回来后的第一次 poll_for_events 不被 1/120s 的节流跳过。
