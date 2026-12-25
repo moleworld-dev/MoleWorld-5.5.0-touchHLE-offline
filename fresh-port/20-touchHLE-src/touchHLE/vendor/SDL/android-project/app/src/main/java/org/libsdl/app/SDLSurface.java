@@ -47,6 +47,11 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
 
         setFocusable(true);
         setFocusableInTouchMode(true);
+        if (Build.VERSION.SDK_INT >= 26 /* Android 8.0 (O) */) {
+            // [MoleWorld] 系统会给「不是用手指点到、却拿到焦点」的控件盖一层半透明的黑。接着实体键盘、手柄打完字收起输入框,
+            // 焦点回到这里,整个游戏画面就一直暗一截。
+            setDefaultFocusHighlightEnabled(false);
+        }
         requestFocus();
         setOnKeyListener(this);
         setOnTouchListener(this);

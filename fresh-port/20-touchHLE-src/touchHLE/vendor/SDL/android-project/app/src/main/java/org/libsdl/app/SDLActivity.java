@@ -1917,6 +1917,9 @@ class DummyEdit extends View implements View.OnKeyListener {
         super(context);
         setFocusableInTouchMode(true);
         setFocusable(true);
+        if (Build.VERSION.SDK_INT >= 26 /* Android 8.0 (O) */) {
+            setDefaultFocusHighlightEnabled(false); // [MoleWorld] 理由见 SDLSurface
+        }
         setOnKeyListener(this);
     }
 
