@@ -7434,6 +7434,39 @@ pub fn restore_cracked_vipgold(env: &mut Environment) {
     );
 }
 
+/// [2026-12-24] 桥和台阶离线建好后,贴图还停在断桥(群反馈,退出重进一次才好)。
+/// 根因是原版漏写:读档 1 秒后重建状态的 -[Bridge createBridgeForMapData:]@0xd8e60 与
+/// -[Ladder createLadderForMapData:]@0xdf6e8 先算 n = 取整(已过时间 / 每阶段时间 + 2),封顶 4;n==4(离开满 2 倍建造时间,
+/// 小木桥 1 小时)这一支只写「状态 4」并 onFinishHandler,没有 setTexture:phase:。
+/// 普通建筑的同一支 -[Building createBuildingForMapData:]@0xafd64 是先换贴图再完工的。
+/// 做法:把封顶从 4 改成 3,并进原版「1~2 倍」那条本来就对的路——先换完整贴图,1 秒后由 innerupdate: 正常完工。
+/// 只改 4 条 Thumb 指令的立即数(原版包与旧破解包这几处字节相同);有一处原字节对不上就整组跳过,绝不盲写。
+pub fn patch_bridge_finish_texture(env: &mut Environment) {
+    const PATCHES: [(u32, [u8; 2], [u8; 2]); 4] = [
+        (0xd8f36, [0x04, 0x28], [0x03, 0x28]), // 桥:cmp r0,#4 → #3
+        (0xd8f44, [0x04, 0x20], [0x03, 0x20]), // 桥:movgt r0,#4 → #3
+        (0xdf7be, [0x04, 0x28], [0x03, 0x28]), // 台阶:cmp r0,#4 → #3
+        (0xdf7cc, [0x04, 0x20], [0x03, 0x20]), // 台阶:movgt r0,#4 → #3
+    ];
+    // 别的 app 的空页段如果盖住这些地址,bytes_at 会 panic;盖住就不可能是本游戏(同 restore_cracked_vipgold)。
+    if PATCHES[0].0 < env.mem.null_segment_size() {
+        return;
+    }
+    let intact = PATCHES.iter().all(|(va, old, _)| {
+        let ptr: MutPtr<u8> = Ptr::from_bits(*va);
+        env.mem.bytes_at(ptr, 2) == &old[..]
+    });
+    if !intact {
+        log!("[桥梁] 桥/台阶完工贴图修正:原字节不符,跳过");
+        return;
+    }
+    for (va, _, new) in PATCHES {
+        let ptr: MutPtr<u8> = Ptr::from_bits(va);
+        env.mem.bytes_at_mut(ptr, 2).copy_from_slice(&new);
+        env.cpu.invalidate_cache_range(va, 2);
+    }
+}
+
 /// [MoleWorld] 在线进村存档 mapExtend 写错的修复开关。mapExtend 低5位=已扩展地图区域位掩码;
 /// -[VillageLayer curVisibleArea] 取 `(unsigned __int8)mapExtend & 0x1F` 查可视区矩形。在线下发
 /// 的 userinfo.mapExtend=6(只2区)却配满图内容(到 y148)→ 查到小/空可视区 → 拖动摄像机夹值
