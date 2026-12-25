@@ -10729,6 +10729,68 @@ const PORTER_FREE_SPOT_MAX_RING: i32 = 12;
 /// [2026-10-29 R18-D-1] 判定通过、挪过去后重判仍是红色(底边未扩建)的最多试挪次数;每次挪都会带动视角。
 const PORTER_FREE_SPOT_MAX_MOVES: i32 = 4;
 
+/// [2026-12-24 第二十轮] 把手上的物件放到指定的格,镜头跟过去。镜头没缩放时就是原版 -[Porter moveToBaseTile:]@0x2fbb8。
+/// 镜头缩放过时原版对不上:它按没缩放的坐标挪镜头(0x2fd10~0x2fd50);放大超过 1 倍时干脆不认传进来的格,把物件改放到挪完之后的
+/// 屏幕中央(0x2fd84 → 0x2fe4a),逐格试放永远落在别处,镜头还会跳走。这时照它的步骤直接放到那一格,镜头按实际倍数对准,
+/// 确认按钮照 -[Porter touchEnd:]@0x30d8a 的写法跟过去。
+fn porter_put_on_tile(env: &mut Environment, porter: id, tile: id) {
+    let village = crate::mole_dev::main_village_layer(env);
+    let scale: f32 = if village == nil {
+        1.0
+    } else {
+        let s = island_sel(env, "scale");
+        msg_send(env, (village, s))
+    };
+    let offs = (
+        peek_u32(env, 0xb032a4), // baseTile
+        peek_u32(env, 0xb032a0), // lastBaseTile
+        peek_u32(env, 0xb03284), // objSprite
+        peek_u32(env, 0xb0327c), // objData
+    );
+    let (Some(base), Some(last), Some(sprite), Some(data)) = offs else {
+        return;
+    };
+    if (scale - 1.0).abs() < 0.001 {
+        let s = island_sel(env, "moveToBaseTile:");
+        let _: () = msg_send(env, (porter, s, tile));
+        return;
+    }
+    let field = |off: u32| MutPtr::<id>::from_bits(porter.to_bits() + off);
+    let old: id = env.mem.read(field(base).cast_const());
+    if old != nil {
+        let s = island_sel(env, "isDummy");
+        let dummy: bool = msg_send(env, (old, s));
+        if dummy {
+            release(env, old);
+        }
+    }
+    env.mem.write(field(base), tile);
+    let s = island_sel(env, "calcBasePoint");
+    let at: CGPoint = msg_send(env, (porter, s));
+    let sprite: id = env.mem.read(field(sprite).cast_const());
+    let data: id = env.mem.read(field(data).cast_const());
+    let s = island_sel(env, "setPosition:");
+    let _: () = msg_send(env, (sprite, s, at));
+    let s = island_sel(env, "objectId");
+    let object_id: u32 = msg_send(env, (data, s));
+    let s = island_sel(env, "adjustPositionInRect:objectId:");
+    let _: () = msg_send(env, (porter, s, sprite, object_id));
+    env.mem.write(field(last), tile);
+    let view = CGPoint {
+        x: UI43_W / 2.0 + ui43_offset_x(env) - at.x * scale,
+        y: UI43_H / 2.0 - at.y * scale,
+    };
+    let s = island_sel(env, "moveTo:");
+    let _: () = msg_send(env, (village, s, view));
+    let s = island_sel(env, "checkCanPut");
+    let _: bool = msg_send(env, (porter, s));
+    let menu_class = env.objc.get_known_class("EditMenuLayer", &mut env.mem);
+    let s = island_sel(env, "sharedInstance");
+    let menu: id = msg_send(env, (menu_class, s));
+    let s = island_sel(env, "update:");
+    let _: () = msg_send(env, (menu, s, sprite));
+}
+
 /// [2026-10-28] 占卜奖励 / 连续购买的物件不再压在别的物件上变红。
 /// 原版 -[Porter attachObjectWithHouseLevel:data:]@0x298bc 在 canMultiPut 时调 -[Porter checkCanPutNewPos:]@0x2968c,
 /// 只试上一件四周 8 个邻位(按物件尺寸偏移),都放不下就原样返回上一件的格,0x29eae moveToBaseTile: 把新物件压在上一件上,
@@ -10789,7 +10851,13 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
     let (porter_id, origin_id) = (id::from_bits(porter), id::from_bits(origin));
     let cal_s = island_sel(env, "calNewTile:offsetX:offsetY:");
     let check_s = island_sel(env, "checkCanPut:");
-    let move_s = island_sel(env, "moveToBaseTile:");
+    // 圆心可能是地图外临时造的「虚拟格」(tileAtPos:needDummy:1):它只由 baseTile 持有,试挪一次就被放掉,后面还要拿它算
+    // 邻格、找不到空位时还要挪回去,所以先留住。
+    let dummy_s = island_sel(env, "isDummy");
+    let origin_is_dummy: bool = msg_send(env, (origin_id, dummy_s));
+    if origin_is_dummy {
+        retain(env, origin_id);
+    }
     let mut moved = false;
     let mut tries = 0;
     let mut found: Option<(id, i32, i32)> = None;
@@ -10818,7 +10886,7 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
                 }
                 // 底边判定 0x3009c [self isBeyondMapBottom] 读当前四个顶点 points,判定时还没跟着换;挪过去后
                 // moveToBaseTile: 会按新格重判(0x30002/0x2fe28 checkCanPut),再读一次 canPut,仍红就接着找。
-                let _: () = msg_send(env, (porter_id, move_s, tile));
+                porter_put_on_tile(env, porter_id, tile);
                 moved = true;
                 let now: u8 = env.mem.read(ConstPtr::<u8>::from_bits(porter + can_put_off));
                 if now != 0 {
@@ -10834,8 +10902,10 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
     }
     let Some((tile, a, b)) = found else {
         if moved {
-            // 试挪过但都还是红的:挪回原来的格,保持原版落点。
-            let _: () = msg_send(env, (porter_id, move_s, origin_id));
+            // 试挪过但都还是红的:挪回原来的格,保持原版落点(虚拟格留住的那一份交还给 baseTile)。
+            porter_put_on_tile(env, porter_id, origin_id);
+        } else if origin_is_dummy {
+            release(env, origin_id);
         }
         log!(
             "[摆放] 放下的物件是红色,{} 圈内找不到空位(试挪 {} 次),保持原位",
@@ -10846,6 +10916,9 @@ pub fn porter_free_spot_poll(env: &mut Environment) {
     };
     if let Some(off) = peek_u32(env, 0xb032a0) {
         env.mem.write(MutPtr::<u32>::from_bits(porter + off), tile.to_bits());
+    }
+    if origin_is_dummy {
+        release(env, origin_id);
     }
     log!("[摆放] 放下的物件是红色,已挪到最近的空位(偏移 {} 格,{} 格)", a, b);
 }
