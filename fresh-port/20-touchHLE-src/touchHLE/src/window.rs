@@ -2389,7 +2389,8 @@ impl Window {
                     Event::TextInput(TextInputEvent::Backspace)
                 }
                 E::KeyDown {
-                    keycode: Some(sdl2::keyboard::Keycode::Return),
+                    keycode:
+                        Some(sdl2::keyboard::Keycode::Return | sdl2::keyboard::Keycode::KpEnter),
                     ..
                 } => {
                     log_dbg!("SDL TextInput Return");
