@@ -1109,6 +1109,13 @@ impl Window {
             ) {
                 Ok(messagebox::ClickedButton::CustomButton(b)) => return Some(b.button_id as usize),
                 Ok(messagebox::ClickedButton::CloseButton) => {
+                    // 界面正在被系统销毁(SDLActivity.onDestroy 叫醒了弹框):不替玩家按取消,也不重新弹,交回去走正常的退出存档。
+                    #[cfg(target_os = "android")]
+                    if unsafe { sdl2_sys::SDL_HasEvent(sdl2_sys::SDL_EventType::SDL_QUIT as u32) }
+                        == sdl2_sys::SDL_bool::SDL_TRUE
+                    {
+                        return None;
+                    }
                     if cancel.is_some() {
                         return cancel;
                     }

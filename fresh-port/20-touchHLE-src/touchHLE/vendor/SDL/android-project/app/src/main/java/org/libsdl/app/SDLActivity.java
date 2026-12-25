@@ -600,7 +600,16 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
             // Wait for "SDLThread" thread to end
             try {
-                SDLActivity.mSDLThread.join();
+                // [MoleWorld] While a message box is open the SDL thread waits in messageboxShowMessageBox() for this thread to
+                // close it, so a plain join() would deadlock. Keep waking it up (selection -1: closed by the system).
+                final Thread sdlThread = SDLActivity.mSDLThread;
+                while (sdlThread.isAlive()) {
+                    synchronized (messageboxSelection) {
+                        messageboxSelection[0] = -1;
+                        messageboxSelection.notifyAll();
+                    }
+                    sdlThread.join(100);
+                }
             } catch(Exception e) {
                 Log.v(TAG, "Problem stopping SDLThread: " + e);
             }
