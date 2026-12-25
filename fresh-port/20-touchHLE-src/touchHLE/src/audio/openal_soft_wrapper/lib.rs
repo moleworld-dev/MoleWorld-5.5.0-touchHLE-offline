@@ -59,6 +59,15 @@ pub mod alc_defines {
     pub const ALC_MONO_SOURCES: ALCint = 0x1010;
     pub const ALC_STEREO_SOURCES: ALCint = 0x1011;
 
+    // ALC_EXT_disconnect
+    pub const ALC_CONNECTED: ALCenum = 0x313;
+
+    // ALC_SOFT_loopback
+    pub const ALC_FORMAT_CHANNELS_SOFT: ALCint = 0x1990;
+    pub const ALC_FORMAT_TYPE_SOFT: ALCint = 0x1991;
+    pub const ALC_SHORT_SOFT: ALCint = 0x1402;
+    pub const ALC_STEREO_SOFT: ALCint = 0x1501;
+
     // Errors (See descriptions in Section 6.3.6 of OpenAL 1.1 specification)
     pub const ALC_NO_ERROR: ALCenum = 0;
     pub const ALC_INVALID_DEVICE: ALCenum = 0xA001;
@@ -85,10 +94,19 @@ extern "C" {
     pub fn alcGetError(device: *mut ALCdevice) -> ALCenum;
 
     pub fn alcGetString(device: *mut ALCdevice, param: ALCenum) -> *const ALCchar;
+    pub fn alcGetIntegerv(
+        device: *mut ALCdevice,
+        param: ALCenum,
+        size: ALCsizei,
+        values: *mut ALCint,
+    );
 
     // ALC_SOFT_pause_device
     pub fn alcDevicePauseSOFT(device: *mut ALCdevice);
     pub fn alcDeviceResumeSOFT(device: *mut ALCdevice);
+
+    // ALC_SOFT_loopback
+    pub fn alcLoopbackOpenDeviceSOFT(deviceName: *const ALCchar) -> *mut ALCdevice;
 
     // ALC_SOFT_reopen_device
     pub fn alcReopenDeviceSOFT(

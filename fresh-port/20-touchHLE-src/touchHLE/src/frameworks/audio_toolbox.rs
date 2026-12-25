@@ -78,7 +78,13 @@ impl LazyALContext {
     }
     pub fn get_context(&mut self, manager: &mut OpenALManager) -> &mut OpenALContext {
         if self.0.is_none() {
-            let context = OpenALContext::new(manager).unwrap();
+            // [2026-12-24 第二十轮] 播放设备在、声音流却起不来时(被别的程序独占、系统声音服务停了),原版音效引擎仍算可用、照样
+            // 放音乐,以前走到这里就退出。一台播放设备都没有时原版自己(-[CDSoundEngine _initOpenAL]@0x2fe252)判空、
+            // 不放音乐,走不到这里。
+            let context = OpenALContext::new(manager).unwrap_or_else(|e| {
+                log!("[音频] 没有可用的播放设备({}),这一局不出声", e);
+                OpenALContext::new_silent(manager).unwrap()
+            });
             log_dbg!("New internal OpenAL context ({:?})", context);
             self.0 = Some(context);
         }
