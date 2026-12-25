@@ -9716,6 +9716,33 @@ fn ui43_clone_sprite(env: &mut Environment, src: id, parent: id, at: CGPoint, s:
     let _: () = msg_send(env, (parent, add_s, sp, z));
 }
 
+/// [2026-12-24 第二十轮] 宽屏:拍照相框的上下两条补到左右两条。-[CameraLayer table:cellTouched:]@0xabd58 把 9000x_top.png 按
+/// 1024 宽的屏幕居中放在顶、底,横向只放大 1.05 倍(0xac1c0/0xac1ca;原版给 4 吋 iPhone 的宽屏另用 1.3 倍),左右两条却按真实宽
+/// 贴边,逻辑宽 1664 时两头各空约 200 点没有边框。有效宽加上多出来的屏宽,两头离屏幕边的距离就和 4:3 时一样。
+/// 只认把上下两条挂到相框上的两处调用(返回地址 0xac200、0xac20a)。
+fn photo_frame_fit(env: &mut Environment) {
+    let strip: id = Ptr::from_bits(env.cpu.regs()[2]);
+    let off = ui43_offset_x(env);
+    if strip == nil || off < 1.0 {
+        return;
+    }
+    let saved = [
+        env.cpu.regs()[0],
+        env.cpu.regs()[1],
+        env.cpu.regs()[2],
+        env.cpu.regs()[3],
+    ];
+    let s = ui43_sels(env);
+    let cs: CGSize = msg_send(env, (strip, s.cs));
+    if cs.width > 1.0 {
+        let sx: f32 = msg_send(env, (strip, s.sx));
+        let _: () = msg_send(env, (strip, s.set_sx, sx + 2.0 * off / cs.width));
+    }
+    for (i, v) in saved.iter().enumerate() {
+        env.cpu.regs_mut()[i] = *v;
+    }
+}
+
 /// [2026-10-24 iPhone Duo] 标题页右下角那组按钮(设置/帮助/更多游戏/切换账号/弹出钮)在较窄的宽屏上挤到画面中间。
 /// -[MainMenuScene init]@0xb2dc0 把整屏底图(tag 12281,宽屏下 fs 层换成 1792×768 的 logoiPad_wide.png)放在 winSize 中心、
 /// 锚点 0.5,按钮菜单 CCMenu(tag 12282)position=(0,0) 挂在【底图】下;按钮位置由 popoutMenuPosition@0xb3dec 等按
@@ -11381,6 +11408,10 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     }
     // [MoleWorld 宽屏适配·居中偏移 v2] 已右移根层收到迟到的全宽背景子节点 → 当场拉伸铺满(见 ui43_on_add_child)。
     if ui43_mode() && (sel == "addChild:" || sel == "addChild:z:" || sel == "addChild:z:tag:") {
+        // 拍照相框的上下两条(见 photo_frame_fit)。
+        if sel == "addChild:" && matches!(env.cpu.regs()[14] & !1u32, 0xac200 | 0xac20a) {
+            photo_frame_fit(env);
+        }
         ui43_on_add_child(env);
         return false;
     }
