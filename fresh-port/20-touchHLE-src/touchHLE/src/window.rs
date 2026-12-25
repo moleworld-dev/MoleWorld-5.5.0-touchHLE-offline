@@ -117,6 +117,17 @@ pub fn test_canvas_active() -> bool {
     test_canvas().is_some()
 }
 
+/// 当前 window scene 的宽高(点)。SDL 补丁 MoleWorld_UIKit_GetActiveSceneSize。
+#[cfg(target_os = "ios")]
+fn ios_scene_size() -> Option<(u32, u32)> {
+    extern "C" {
+        fn MoleWorld_UIKit_GetActiveSceneSize(w: *mut i32, h: *mut i32) -> i32;
+    }
+    let (mut w, mut h) = (0i32, 0i32);
+    (unsafe { MoleWorld_UIKit_GetActiveSceneSize(&mut w, &mut h) } == 1 && w > 0 && h > 0)
+        .then_some((w as u32, h as u32))
+}
+
 /// 手机、平板:画布就是系统给这个应用的整块屏幕或窗口,比例由系统说了算(折叠屏开合、分屏、小窗、iPad 窗口),
 /// 不像桌面窗口是玩家自己拖出来的,所以比例对不上时不能拉伸变形。
 fn system_sized_canvas() -> bool {
@@ -1223,17 +1234,7 @@ impl Window {
             // display_bounds(0) 是 UIScreen.mainScreen,iPhone Duo 展开时它可能仍是外屏(1.455),按它算的逻辑比例画到内屏(1.42)
             // 上下会多出两条边。其它平台与取不到场景时照旧用主显示器。
             #[cfg(target_os = "ios")]
-            let scene_size: Option<(u32, u32)> = {
-                extern "C" {
-                    fn MoleWorld_UIKit_GetActiveSceneSize(w: *mut i32, h: *mut i32) -> i32;
-                }
-                let (mut w, mut h) = (0i32, 0i32);
-                if unsafe { MoleWorld_UIKit_GetActiveSceneSize(&mut w, &mut h) } == 1 && w > 0 && h > 0 {
-                    Some((w as u32, h as u32))
-                } else {
-                    None
-                }
-            };
+            let scene_size: Option<(u32, u32)> = ios_scene_size();
             #[cfg(target_os = "ios")]
             log!(
                 "[MOLE-RES] iOS 取屏:当前场景 {:?},主显示器 {:?}(铺屏比例优先按场景算)",
@@ -3354,6 +3355,9 @@ impl Window {
             (canvas / logical - 1.0).abs() * 100.0,
             self.viewport()
         );
+        // 画布与场景横竖不一致,就是又撞上了「横屏应用拿到竖的窗口」(iPad 错位),日志里一眼能看出来。
+        #[cfg(target_os = "ios")]
+        log!("[MOLE-RES] 当前场景 {:?}(点)", ios_scene_size());
     }
 
     /// 安卓:画布还在途中——整块屏还没转到横屏,或已经横过来但系统栏还没收(只差状态栏、导航栏那一条)。
