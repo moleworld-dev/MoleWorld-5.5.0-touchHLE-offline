@@ -124,6 +124,11 @@ mod dynarmic_callbacks {
 pub struct Cpu {
     #[cfg(all(feature = "cpu_dynarmic", not(feature = "cpu_interpreter")))]
     dynarmic_wrapper: *mut touchHLE_DynarmicWrapper,
+    /// dynarmic 状态里 R0–R15 数组的地址。它在 JIT 对象里的位置建好后就不再变
+    /// (`swap_context` 只搬内容),所以只在 [Self::new] 里取一次:一条 guest 消息要读写寄存器
+    /// 十来次,每次都穿两层跨语言调用去问同一个地址是白付的。
+    #[cfg(all(feature = "cpu_dynarmic", not(feature = "cpu_interpreter")))]
+    regs_ptr: std::ptr::NonNull<[u32; 16]>,
     #[cfg(feature = "cpu_interpreter")]
     inner: Box<interpreter::InterpreterCpu>,
     /// Copy of the direct memory access pointer used to check it has not
@@ -201,8 +206,10 @@ impl Cpu {
         {
             let dynarmic_wrapper =
                 unsafe { touchHLE_DynarmicWrapper_new(direct_memory_access_ptr, null_page_count) };
+            let regs_ptr = unsafe { touchHLE_DynarmicWrapper_regs_mut(dynarmic_wrapper) };
             return Cpu {
                 dynarmic_wrapper,
+                regs_ptr: std::ptr::NonNull::new(regs_ptr.cast::<[u32; 16]>()).unwrap(),
                 direct_memory_access_ptr,
             };
         }
@@ -215,21 +222,19 @@ impl Cpu {
         }
     }
 
+    #[inline(always)]
     pub fn regs(&self) -> &[u32; 16] {
+        // Safety: 地址见 regs_ptr 的说明;借用挂在 &self 上,和 &mut self 的执行互斥。
         #[cfg(all(feature = "cpu_dynarmic", not(feature = "cpu_interpreter")))]
-        unsafe {
-            let ptr = touchHLE_DynarmicWrapper_regs_const(self.dynarmic_wrapper);
-            return &*(ptr as *const [u32; 16]);
-        }
+        return unsafe { self.regs_ptr.as_ref() };
         #[cfg(feature = "cpu_interpreter")]
         return self.inner.regs();
     }
+    #[inline(always)]
     pub fn regs_mut(&mut self) -> &mut [u32; 16] {
+        // Safety: 同上。
         #[cfg(all(feature = "cpu_dynarmic", not(feature = "cpu_interpreter")))]
-        unsafe {
-            let ptr = touchHLE_DynarmicWrapper_regs_mut(self.dynarmic_wrapper);
-            return &mut *(ptr as *mut [u32; 16]);
-        }
+        return unsafe { self.regs_ptr.as_mut() };
         #[cfg(feature = "cpu_interpreter")]
         return self.inner.regs_mut();
     }
@@ -298,19 +303,25 @@ impl Cpu {
         self.inner.swap_context(context);
     }
 
-    /// Get PC with the Thumb bit appropriately set.
-    pub fn pc_with_thumb_bit(&self) -> GuestFunction {
-        let pc = self.regs()[Self::PC];
-        let thumb = (self.cpsr() & Self::CPSR_THUMB) == Self::CPSR_THUMB;
-        GuestFunction::from_addr_and_thumb_flag(pc, thumb)
-    }
-
     /// Set PC and the Thumb flag for executing a guest function. Note that this
     /// does not touch LR.
     pub fn branch(&mut self, new_pc: GuestFunction) {
+        let cpsr = self.cpsr();
+        self.branch_with_known_cpsr(new_pc, cpsr);
+    }
+
+    /// The body of [Self::branch]. `cpsr` must be the current CPSR value.
+    ///
+    /// dynarmic 不直接存 CPSR,读和写各要拼装/拆分六个字段,所以调用方已经读过就传进来;
+    /// Thumb 位没变时写回去的是同一个值,直接省掉(宿主桩和返回宿主例程都是 Arm 代码,
+    /// 每次宿主调客体返回时都是这种情况)。
+    #[inline(always)]
+    fn branch_with_known_cpsr(&mut self, new_pc: GuestFunction, cpsr: u32) {
         self.regs_mut()[Self::PC] = new_pc.addr_without_thumb_bit();
-        let cpsr_without_thumb = self.cpsr() & (!Self::CPSR_THUMB);
-        self.set_cpsr(cpsr_without_thumb | ((new_pc.is_thumb() as u32) * Self::CPSR_THUMB))
+        let new_cpsr = (cpsr & !Self::CPSR_THUMB) | ((new_pc.is_thumb() as u32) * Self::CPSR_THUMB);
+        if new_cpsr != cpsr {
+            self.set_cpsr(new_cpsr);
+        }
     }
 
     /// Set the PC and Thumb flag (like [Self::branch]), but also set the LR,
@@ -320,10 +331,13 @@ impl Cpu {
         new_pc: GuestFunction,
         new_lr: GuestFunction,
     ) -> (GuestFunction, GuestFunction) {
-        let old_pc = self.pc_with_thumb_bit();
-        let old_lr = GuestFunction::from_addr_with_thumb_bit(self.regs()[Self::LR]);
-        self.branch(new_pc);
-        self.regs_mut()[Self::LR] = new_lr.addr_with_thumb_bit();
+        let cpsr = self.cpsr();
+        let regs = self.regs_mut();
+        let old_pc =
+            GuestFunction::from_addr_and_thumb_flag(regs[Self::PC], cpsr & Self::CPSR_THUMB != 0);
+        let old_lr = GuestFunction::from_addr_with_thumb_bit(regs[Self::LR]);
+        regs[Self::LR] = new_lr.addr_with_thumb_bit();
+        self.branch_with_known_cpsr(new_pc, cpsr);
         (old_pc, old_lr)
     }
 
