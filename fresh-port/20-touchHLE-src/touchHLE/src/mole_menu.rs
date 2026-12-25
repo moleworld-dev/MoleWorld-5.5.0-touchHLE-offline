@@ -1738,6 +1738,15 @@ pub(crate) fn summon_class(env: &mut Environment, name: &str, z: i32) {
         set_toast("召唤失败:当前没有运行中的场景".to_string());
         return;
     }
+    // [2026-12-24 第二十轮] 上一次召唤的层还挂着就先收掉:「关闭召唤层」只记得最后一个,GM 面板自己又没有关闭键,
+    // 接着召唤别的层以后它就一直盖在村庄上、照样吃点击,只能重启。放在 alloc 之前,旧层先卸掉自己的贴图,不影响新层加载。
+    let prev = LAST_SUMMONED.with(|c| c.replace(nil));
+    if prev != nil {
+        let remove = sel(env, "removeFromParentAndCleanup:");
+        let cleanup: bool = true;
+        let _: () = msg_send(env, (prev, remove, cleanup));
+        release(env, prev);
+    }
     let alloc = sel(env, "alloc");
     let obj: id = msg_send(env, (cls, alloc));
     let init = sel(env, "init");
@@ -1749,11 +1758,7 @@ pub(crate) fn summon_class(env: &mut Environment, name: &str, z: i32) {
     }
     let add = sel(env, "addChild:z:");
     let _: () = msg_send(env, (scene, add, obj, z));
-    // 追踪最近召唤层供「关闭召唤层」用:retain 持有防被回收;替换旧的先 release(避免泄漏)。
-    let prev = LAST_SUMMONED.with(|c| c.get());
-    if prev != nil {
-        release(env, prev);
-    }
+    // 追踪最近召唤层供「关闭召唤层」用:retain 持有防被回收。
     retain(env, obj);
     LAST_SUMMONED.with(|c| c.set(obj));
     // [2026-09-16] G-06 抵消 alloc/init 的 +1。原来从不释放:场景(addChild)和 LAST_SUMMONED 各持一份后
