@@ -147,48 +147,11 @@ fn overlay_signature(objc: &ObjC, targets: &[id], canvas: (u32, u32)) -> Option<
     Some(h.finish())
 }
 
-/// [2026-10-06 第十轮 R10-A2] 本次认出全屏层时被跳过的小浮层(只有 iOS 会跳过)。
-/// 设环境变量 MOLE_FASTPATH_OVERLAY=0 可关掉叠加,退回旧行为(被跳过的浮层不画),用于对比帧率或排查。
-#[cfg(target_os = "ios")]
-fn fastpath_overlays() -> Vec<id> {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var("MOLE_FASTPATH_OVERLAY").map_or(true, |v| v != "0")) {
-        return Vec::new();
-    }
-    super::ca_eagl_layer::skipped_overlays()
-}
-#[cfg(not(target_os = "ios"))]
-fn fastpath_overlays() -> Vec<id> {
-    Vec::new()
-}
-
-/// [2026-10-06 第十轮 R10-A2] 交给游戏上下文:上传浮层画布区域并设定快路径是否叠加(见 eagl)。
-#[cfg(target_os = "ios")]
-unsafe fn hand_overlay_to_guest(
-    env: &mut Environment,
-    canvas: (u32, u32),
-    upload: Option<((u32, u32, u32, u32), &[u8])>,
-    content: (u32, u32, u32, u32),
-    active: bool,
-) {
-    crate::frameworks::opengles::upload_fastpath_overlay_region(env, canvas, upload, content, active);
-}
-#[cfg(not(target_os = "ios"))]
-unsafe fn hand_overlay_to_guest(
-    _env: &mut Environment,
-    _canvas: (u32, u32),
-    _upload: Option<((u32, u32, u32, u32), &[u8])>,
-    _content: (u32, u32, u32, u32),
-    _active: bool,
-) {
-}
-
 fn set_fastpath_overlay_inactive(env: &mut Environment) {
     env.framework_state
         .core_animation
         .composition
         .overlay_signature = None;
-    #[cfg(target_os = "ios")]
     crate::frameworks::opengles::set_fastpath_overlay_inactive();
 }
 
@@ -240,12 +203,11 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         return None;
     }
 
-    // [2026-10-06 第十轮 R10-A2] iOS 认全屏层时会跳过未聚焦的小浮层(无 JIT 必须留在快路径保帧率),原先这些浮层
-    // 整段不画:公告板正文(UITextView)、好友村搜索框都看不见,与原版不符。现在快路径下照样走到这里,但只把这几个
-    // 浮层画进一张透明画布、只读回画到的那一块,交给游戏上下文,快路径出帧时叠加上去(eagl::draw_overlay_texture)。
-    // 整个过程在运行循环里做,不在游戏 drawScene 帧栈上。桌面/安卓不跳过浮层,行为不变。
+    // [2026-10-06 第十轮 R10-A2;2026-12-24 起各平台共用] 游戏画面上只压着没在输入的小浮层(公告板正文、好友界面的搜索框)时照样直接上屏,
+    // 只把这几个浮层画进一张透明画布、只读回画到的那一块,交给游戏上下文,出帧时叠加上去(eagl::draw_overlay_texture)。
+    // 整个过程在运行循环里做,不在游戏 drawScene 帧栈上。
     let mut overlay_pass: Option<OverlayPass> = if find_fullscreen_eagl_layer(env) != nil {
-        let targets = fastpath_overlays();
+        let targets = super::ca_eagl_layer::skipped_overlays();
         if targets.is_empty() {
             set_fastpath_overlay_inactive(env);
             // No composition done, EAGLContext will present directly.
@@ -315,9 +277,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         .map(|window| {
             let layer: id = msg![env; window layer];
             // Ensure layer bitmaps are up to date.
-            // [2026-10-06 第十轮 R10-A2] 浮层合成只画浮层,只需更新浮层子树的位图(见下)。整棵树都 display
-            // 会把游戏自身每帧标脏的层(例如全屏 EAGL 视图)也重绘一遍,快路径原本从不做这件事,
-            // 实测好友村帧率从 24.5 掉到 15。
+            // 只画浮层的那一趟只更新浮层子树的位图(见下):整棵树都 display 会把游戏自身每帧标脏的层也重绘一遍。
             if overlay_pass.is_none() {
                 display_layers(env, layer);
             }
@@ -574,11 +534,8 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     unsafe {
         gles.Viewport(0, 0, fb_width as _, fb_height as _);
         // 浮层画布底色全透明(叠加到游戏画面上),完整合成照旧黑底。
-        if overlay_pass.is_some() {
-            gles.ClearColor(0.0, 0.0, 0.0, 0.0);
-        } else {
-            gles.ClearColor(0.0, 0.0, 0.0, 1.0);
-        }
+        let alpha = if overlay_pass.is_some() { 0.0 } else { 1.0 };
+        gles.ClearColor(0.0, 0.0, 0.0, alpha);
         gles.Clear(gles11::COLOR_BUFFER_BIT);
         gles.Color4f(1.0, 1.0, 1.0, 1.0);
 
@@ -687,7 +644,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
             .composition
             .overlay_signature = signature;
         unsafe {
-            hand_overlay_to_guest(
+            crate::frameworks::opengles::upload_fastpath_overlay_region(
                 env,
                 (fb_width, fb_height),
                 readback
@@ -853,7 +810,8 @@ unsafe fn composite_layer_recursive(
     };
 
     // Draw background color, if any
-    let have_background = if let (true, Some(background_color)) = (draw_self, host_obj.background_color) {
+    let have_background = if let (true, Some(background_color)) = (draw_self, host_obj.background_color)
+    {
         let misc = env
             .framework_state
             .core_animation

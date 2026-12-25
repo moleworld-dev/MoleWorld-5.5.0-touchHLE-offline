@@ -198,15 +198,19 @@ fn srand(env: &mut Environment, seed: u32) {
     env.libc_state.stdlib.rand = seed;
 }
 
-// BSD's rand() seed function — we just use host system time,
-// good enough for games that want fresh "fake" randomness each run.
-fn sranddev(env: &mut Environment) {
+/// A different value on every run. We just use host system time,
+/// good enough for games that want fresh "fake" randomness each run.
+fn seed_from_time() -> u32 {
     let time = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_nanos();
-    let seed = (time ^ (time >> 32)) as u32;
-    env.libc_state.stdlib.rand = seed;
+    (time ^ (time >> 32)) as u32
+}
+
+// BSD's rand() seed function.
+fn sranddev(env: &mut Environment) {
+    env.libc_state.stdlib.rand = seed_from_time();
 }
 
 fn rand(env: &mut Environment) -> i32 {
@@ -237,6 +241,14 @@ fn random(env: &mut Environment) -> i32 {
 }
 
 fn arc4random(env: &mut Environment) -> u32 {
+    // [MoleWorld 2026-12-24 第二十轮] 真机上这个函数不用播种,每次启动都不一样;以前从 1 开始,每次启动出来的都是同一串,
+    // 小游戏奖励、寻宝兔、随机礼盒、小人往哪走全跟着重复。跑回归要能重放时用 MOLE_RAND_SEED=数字 固定。
+    // 这个算法不会从非零走回零,所以零就是「还没播种」。
+    if env.libc_state.stdlib.arc4random == 0 {
+        let fixed = std::env::var("MOLE_RAND_SEED").ok();
+        env.libc_state.stdlib.arc4random =
+            fixed.and_then(|v| v.parse().ok()).unwrap_or_else(seed_from_time);
+    }
     env.libc_state.stdlib.arc4random = prng(env.libc_state.stdlib.arc4random);
     env.libc_state.stdlib.arc4random
 }

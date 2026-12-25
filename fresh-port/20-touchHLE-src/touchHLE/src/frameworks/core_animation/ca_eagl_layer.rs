@@ -37,17 +37,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
-// [2026-10-06 第十轮 R10-A2] 最近一次 find_fullscreen_eagl_layer 认出全屏层时,下降途中被跳过的「未聚焦小浮层」
-// (压在游戏全屏层之上、按原版本该看得见:公告板正文 UITextView、好友村搜索框等)。快路径不经合成器,
-// 原先这些浮层整段不画;现在合成器在运行循环里据此只把它们另画一张透明画布,由快路径叠加到游戏帧上
-// (见 composition.rs 的浮层合成与 eagl::draw_fastpath_overlay)。没认出全屏层或没跳过任何浮层时为空。
-// 只在主线程用。
+// [2026-10-06 第十轮 R10-A2;2026-12-24 起各平台共用] 最近一次认出全屏层时,被跳过的「没在输入的小浮层」(压在游戏画面之上、本该看得见:
+// 公告板正文 UITextView、好友界面右上角的搜索框)。直接上屏不经合成器,原先有它们在就整屏改走合成器,好友界面因此比村里
+// 费两三倍处理器;现在合成器据此只把它们另画一张透明画布,出帧时叠加到游戏画面上(见 composition.rs 的浮层合成与
+// eagl::draw_overlay_texture)。没认出全屏层或没跳过任何浮层时为空。只在主线程用。
 thread_local! {
     static SKIPPED_OVERLAYS: std::cell::RefCell<Vec<id>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// [2026-10-06 第十轮 R10-A2] 最近一次认出全屏层时被跳过的小浮层(见 SKIPPED_OVERLAYS)。
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+/// 最近一次认出全屏层时被跳过的小浮层(见 SKIPPED_OVERLAYS)。
 pub fn skipped_overlays() -> Vec<id> {
     SKIPPED_OVERLAYS.with(|s| s.borrow().clone())
 }
@@ -79,6 +77,8 @@ pub fn find_fullscreen_eagl_layer_and_rotation(env: &mut Environment) -> Option<
     // [MoleWorld] 编辑文本时强制走合成路径,否则 UITextField/UILabel 的逐字符更新永远不上屏:直接上屏只呈现游戏自己的
     // 渲染缓冲,合成器又会因为有全屏层而早退,UIKit 浮层没人画。走慢路时 presentRenderbuffer: 会存 presented_pixels 当底图,
     // 所以合成时游戏画面和输入框文字一起显示。
+    SKIPPED_OVERLAYS.with(|s| s.borrow_mut().clear());
+    let mut skipped: Vec<id> = Vec::new();
     if env.options.force_composition || crate::window::mole_text_input_active() {
         return None;
     }
@@ -141,13 +141,19 @@ pub fn find_fullscreen_eagl_layer_and_rotation(env: &mut Environment) -> Option<
         rotation = turn.multiply(&rotation);
         expected = bounds.size;
 
-        // 隐藏的子层合成器本来就不画,跳过(游戏会把用过的输入框藏起来留在图层树上)。
-        let next = layer_host_obj
-            .sublayers
-            .iter()
-            .rev()
-            .copied()
-            .find(|&sub| !env.objc.borrow::<CALayerHostObject>(sub).hidden);
+        // 隐藏的子层合成器本来就不画,跳过(游戏会把用过的输入框藏起来留在图层树上)。没在输入的小浮层也跳过,记下来另外叠加。
+        let mut next = None;
+        for sub in layer_host_obj.sublayers.clone().into_iter().rev() {
+            if env.objc.borrow::<CALayerHostObject>(sub).hidden {
+                continue;
+            }
+            if overlay_is_ignorable(env, sub, screen_bounds.size) {
+                skipped.push(sub);
+                continue;
+            }
+            next = Some(sub);
+            break;
+        }
         match next {
             Some(next) => layer = next,
             None => break,
@@ -170,6 +176,7 @@ pub fn find_fullscreen_eagl_layer_and_rotation(env: &mut Environment) -> Option<
         }
     }
 
+    SKIPPED_OVERLAYS.with(|s| *s.borrow_mut() = skipped);
     Some((layer, rotation))
 }
 
@@ -356,6 +363,75 @@ fn ios_find_fullscreen_eagl_layer(env: &mut Environment) -> id {
     layer
 }
 
+/// 找全屏层时能不能跳过这个子层、改由合成器单独叠加:面积不到半屏,而且背后的视图没在编辑、也不是第一响应者
+/// (正在输入的控件必须走完整合成,否则看不见自己打的字)。`MOLE_FASTPATH_OVERLAY=0` 关闭,画面有疑问时用来对照。
+fn overlay_is_ignorable(env: &mut Environment, layer: id, screen: CGSize) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("MOLE_FASTPATH_OVERLAY").map_or(true, |v| v != "0")) {
+        return false;
+    }
+    let (size, delegate) = {
+        let host_obj: &CALayerHostObject = env.objc.borrow(layer);
+        (host_obj.bounds.size, host_obj.delegate)
+    };
+    if size.width * size.height >= screen.width * screen.height * 0.5 {
+        return false;
+    }
+    for name in ["isEditing", "isFirstResponder"] {
+        if delegate != nil
+            && env
+                .objc
+                .object_has_method_named(&env.mem, delegate, name)
+        {
+            let sel = env.objc.register_host_selector(name.to_string(), &mut env.mem);
+            let busy: bool = crate::objc::msg_send(env, (delegate, sel));
+            if busy {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// 调试用(`dev layers`):列出各窗口的图层树,找是什么盖在游戏画面上、让它不能直接上屏。
+pub fn describe_layers(env: &mut Environment) -> String {
+    fn walk(env: &mut Environment, layer: id, depth: usize, out: &mut String) {
+        let host = env.objc.borrow::<CALayerHostObject>(layer).clone();
+        let owner: id = msg![env; layer delegate];
+        let owner = if owner == nil { layer } else { owner };
+        let class = ObjC::read_isa(owner, &env.mem);
+        let name = env.objc.try_get_class_name(class).unwrap_or("?").to_string();
+        let (o, s) = (host.bounds.origin, host.bounds.size);
+        out.push_str(&format!(
+            "\n{}{} 位置({:.0},{:.0}) 大小{:.0}x{:.0} 原点({:.0},{:.0}){}{}{} 透明度{} 内容{} 位图{} 动画{}",
+            "  ".repeat(depth),
+            name,
+            { host.position.x },
+            { host.position.y },
+            { s.width },
+            { s.height },
+            { o.x },
+            { o.y },
+            if host.hidden { " 隐藏" } else { "" },
+            if host.opaque { " 不透明" } else { "" },
+            if host.background_color.is_some() { " 有底色" } else { "" },
+            host.opacity,
+            host.contents != nil,
+            host.cg_context.is_some(),
+            host.animations.len() + host.anonymous_animations.len(),
+        ));
+        for sub in host.sublayers {
+            walk(env, sub, depth + 1, out);
+        }
+    }
+    let mut out = String::new();
+    for window in env.framework_state.uikit.ui_view.ui_window.windows.clone() {
+        let layer: id = msg![env; window layer];
+        walk(env, layer, 0, &mut out);
+    }
+    out
+}
+
 /// 带 90° 旋转的根视图是否也认作能直接上屏的全屏层。`MOLE_FASTPATH=0` 关闭,画面有疑问时用来对照。
 #[cfg(not(target_os = "ios"))]
 fn accept_rotated_layer() -> bool {
@@ -414,43 +490,3 @@ pub fn present_pixels(env: &mut Environment, layer: id, pixels: Vec<u8>, width: 
     host_obj.gles_texture_is_up_to_date = false;
 }
 
-/// [MoleWorld iOS] 该子层是否是"可以在寻找全屏层时跳过的小浮层"。
-///
-/// 判据:(1) 面积明显小于半屏(全屏候选不可能这么小);(2) 它背后的 UIView 当前【不在编辑、也不是
-/// 第一响应者】——正在输入的控件必须参与合成,否则用户看不见自己打的字。
-/// 用途见 [find_fullscreen_eagl_layer] 里的说明(好友村"卡死"根治)。
-#[cfg(target_os = "ios")]
-fn overlay_is_ignorable(env: &mut Environment, layer: id, screen: CGSize) -> bool {
-    let (size, delegate) = {
-        let o: &CALayerHostObject = env.objc.borrow(layer);
-        (o.bounds.size, o.delegate)
-    };
-    let screen_area = (screen.width * screen.height).abs();
-    if screen_area <= 0.0 {
-        return false;
-    }
-    if (size.width * size.height).abs() >= screen_area * 0.5 {
-        return false; // 够大,可能就是全屏层本身,不能跳过
-    }
-    if delegate != nil {
-        if env
-            .objc
-            .object_has_method_named(&env.mem, delegate, "isEditing")
-        {
-            let editing: bool = msg![env; delegate isEditing];
-            if editing {
-                return false;
-            }
-        }
-        if env
-            .objc
-            .object_has_method_named(&env.mem, delegate, "isFirstResponder")
-        {
-            let focused: bool = msg![env; delegate isFirstResponder];
-            if focused {
-                return false;
-            }
-        }
-    }
-    true
-}

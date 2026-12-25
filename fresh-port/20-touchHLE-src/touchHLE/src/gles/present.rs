@@ -46,12 +46,14 @@ struct Backdrop {
     /// 缩好的小图
     small: gles11::types::GLuint,
     frames: u32,
+    last_used: Instant,
 }
 static BACKDROPS: std::sync::Mutex<Vec<Backdrop>> = std::sync::Mutex::new(Vec::new());
 
 /// [2026-12-24 第二十轮] 等比居中时空出来的边:把画面缩到很小再放大铺满并压暗,垫在正片下面,看上去是一片柔和的颜色。
 /// 以前直接拿整幅画面拉伸垫底,头像牌、「建造」「好友」会在空边里再出现一份暗影,像残影,还会引人去点。
 /// 小图每 4 帧更新一次并与上一份混合:不闪,移动端也不用每帧多次回读画布。
+/// 直接上屏与合成器(有浮层时)各用各的上下文、各有一份,隔了一阵才又轮到的那份还是旧场景的颜色,不混合,从当前画面重新起头。
 ///
 /// 进入时:源画面绑定在 `GL_TEXTURE_2D`,顶点数组是全屏四边形,纹理坐标与纹理矩阵已按正片(含旋转)设好,矩阵模式为
 /// `GL_TEXTURE`。离开时:源画面重新绑定;纹理坐标、纹理矩阵、视口由调用方改回去。
@@ -71,8 +73,9 @@ unsafe fn draw_backdrop(gles: &mut dyn GLES, full_size: (u32, u32)) {
 
     let context = sdl2::sys::SDL_GL_GetCurrentContext() as usize;
     let mut all = BACKDROPS.lock().unwrap_or_else(|p| p.into_inner());
+    let now = Instant::now();
     let known = all.iter().position(|b| b.context == context);
-    let fresh = known.is_none();
+    let fresh = known.is_none_or(|i| now - all[i].last_used > Duration::from_millis(500));
     let index = known.unwrap_or_else(|| {
         let mut names: [GLuint; 2] = [0; 2];
         gles.GenTextures(2, names.as_mut_ptr());
@@ -93,10 +96,15 @@ unsafe fn draw_backdrop(gles: &mut dyn GLES, full_size: (u32, u32)) {
             work: names[0],
             small: names[1],
             frames: 0,
+            last_used: now,
         });
         all.len() - 1
     });
     let backdrop = &mut all[index];
+    backdrop.last_used = now;
+    if fresh {
+        backdrop.frames = 0;
+    }
     let update = backdrop.frames % UPDATE_INTERVAL == 0;
     backdrop.frames = backdrop.frames.wrapping_add(1);
 

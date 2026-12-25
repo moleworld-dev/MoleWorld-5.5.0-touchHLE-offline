@@ -37,8 +37,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone)]
 pub(super) struct CALayerHostObject {
     /// Possibly nil, usually a UIView. This is a weak reference.
-    /// pub(super):ca_eagl_layer 的 find_fullscreen_eagl_layer 需要用它反查 layer 背后的
-    /// UIView,以判断某个小浮层(如输入框)当前是否正在被编辑(见那里的"跳过未聚焦小浮层")。
+    /// ca_eagl_layer 要用它反查图层背后的视图,判断小浮层(如输入框)是否正在输入。
     pub(super) delegate: id,
     /// Sublayers in back-to-front order. These are strong references.
     pub(super) sublayers: Vec<id>,

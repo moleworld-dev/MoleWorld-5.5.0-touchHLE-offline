@@ -6,6 +6,7 @@
 //! Wrapper for OpenAL usage.
 use al_sys::alc_types::{ALCcontext, ALCdevice};
 use std::marker::PhantomData;
+use std::time::{Duration, Instant};
 use touchHLE_openal_soft_wrapper as al_sys;
 use touchHLE_openal_soft_wrapper::alc_types::ALCint;
 
@@ -31,6 +32,20 @@ static HOST_DEVICES: std::sync::Mutex<HostDevices> = std::sync::Mutex::new(HostD
 
 fn host_devices() -> std::sync::MutexGuard<'static, HostDevices> {
     HOST_DEVICES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 设备现在是不是真的接着系统的声音输出。启动失败、耳机被拔掉以后是假的:OpenAL Soft 从此让每个音源一播就停,
+/// 只有重新打开才会复原(重新打开的返回值不可信,失败也报成功)。
+fn is_connected(device: *mut ALCdevice) -> bool {
+    let mut connected: ALCint = 1;
+    unsafe { al_sys::alcGetIntegerv(device, ALC_CONNECTED, 1, &mut connected) };
+    connected != 0
+}
+
+/// 用现在的默认输出重新打开断开了的设备;返回接上了没有。
+fn reconnect(device: *mut ALCdevice) -> bool {
+    unsafe { al_sys::alcReopenDeviceSOFT(device, std::ptr::null(), std::ptr::null()) };
+    is_connected(device)
 }
 
 /// 同 OpenAL 的 `alcOpenDevice`,另外登记设备。
@@ -74,24 +89,45 @@ pub fn resume_all_devices() {
     devices.paused = false;
     for &device in &devices.open {
         let device = device as *mut ALCdevice;
-        unsafe {
-            al_sys::alcGetError(device); // 清掉旧错误,下面只看恢复这一步
-            al_sys::alcDeviceResumeSOFT(device);
-            let err = al_sys::alcGetError(device);
-            if err != ALC_NO_ERROR {
-                // 系统音频输出起不来(来电、蓝牙断开等)时 OpenAL Soft 会把设备标成断开,不管的话要重启游戏才有声音。
-                let reopened =
-                    al_sys::alcReopenDeviceSOFT(device, std::ptr::null(), std::ptr::null());
-                log!(
-                    "[音频] 恢复播放设备 {:?} 失败:{:#x};重新打开{}",
-                    device,
-                    err,
-                    if reopened != ALC_FALSE { "成功" } else { "也失败" }
-                );
-            }
+        unsafe { al_sys::alcDeviceResumeSOFT(device) };
+        // 系统的声音输出起不来(来电、蓝牙断开等)。这次没接上的,[reopen_lost_devices] 之后还会再试。
+        if !is_connected(device) {
+            let ok = reconnect(device);
+            log!(
+                "[音频] 恢复播放设备 {:?} 失败;重新打开后{}",
+                device,
+                if ok { "正常" } else { "仍没有输出" }
+            );
         }
     }
     log!("[音频] 恢复 {} 个播放设备", devices.open.len());
+}
+
+/// 每轮事件循环调一次,两秒查一次:播放设备断开了(拔掉正在用的耳机、蓝牙断开、输出没起来)就换到现在的默认输出。
+pub fn reopen_lost_devices() {
+    static NEXT_CHECK: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let mut next_check = NEXT_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if next_check.is_some_and(|t| now < t) {
+        return;
+    }
+    *next_check = Some(now + Duration::from_secs(2));
+    let devices = host_devices();
+    if devices.paused {
+        return;
+    }
+    for &device in &devices.open {
+        let device = device as *mut ALCdevice;
+        if is_connected(device) {
+            continue;
+        }
+        if reconnect(device) {
+            log!("[音频] 播放设备 {:?} 断开过,已换到现在的默认输出", device);
+        } else {
+            // 一个能用的输出都没有,别老试
+            *next_check = Some(now + Duration::from_secs(5));
+        }
+    }
 }
 
 /// 现在自己有没有在往系统输出声音(设备开着且没暂停;静音也算在输出)。可从任意线程调用。
@@ -134,6 +170,27 @@ impl OpenALContext {
             return Err("Could not open OpenAL device".to_string());
         }
         unsafe { Self::new_with_device_and_attrlist(_manager, device, std::ptr::null()) }
+            .inspect_err(|_| unsafe {
+                alcCloseDevice(device);
+            })
+    }
+
+    /// 一台播放设备都没有时用:OpenAL Soft 的回环设备,接口照常,只是不出声。不登记进 [HOST_DEVICES],它不能停和恢复。
+    pub fn new_silent(manager: &mut OpenALManager) -> Result<Self, String> {
+        const ATTRIBUTES: [ALCint; 7] = [
+            ALC_FORMAT_CHANNELS_SOFT,
+            ALC_STEREO_SOFT,
+            ALC_FORMAT_TYPE_SOFT,
+            ALC_SHORT_SOFT,
+            ALC_FREQUENCY,
+            44100,
+            0,
+        ];
+        let device = unsafe { al_sys::alcLoopbackOpenDeviceSOFT(std::ptr::null()) };
+        if device.is_null() {
+            return Err("Could not open OpenAL loopback device".to_string());
+        }
+        unsafe { Self::new_with_device_and_attrlist(manager, device, ATTRIBUTES.as_ptr()) }
     }
 
     pub unsafe fn new_with_device_and_attrlist(

@@ -285,6 +285,22 @@ fn ios_shot(gles: &mut dyn crate::gles::GLES, x: u32, y: u32, w: u32, h: u32) {
     log!("[SHOT] #{} {}x{} @({},{}) → {}", k, w, h, x, y, path.display());
 }
 
+/// 直接上屏的画面上又叠了小浮层:刚才那次 [maybe_dump_frame] 要是存了图,重存一份带浮层的。
+pub fn dump_frame_again(gles: &mut dyn crate::gles::GLES, viewport: (u32, u32, u32, u32)) {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (gles, viewport);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let (x, y, w, h) = viewport;
+        if diag_enabled() && w != 0 && h != 0 && FRAME_COUNTER.load(Ordering::Relaxed) % 30 == 1 {
+            let path = diag_dir().join(FRAME_NAME);
+            crate::debug::dump_framebuffer(&path.to_string_lossy(), x, y, w, h, gles);
+        }
+    }
+}
+
 /// One synthetic touch step. Down and Up are returned on consecutive calls so a
 /// tap spans two runloop iterations, which cocos2d buttons expect.
 /// [2026-09-16] A1-04 加了带 String 的 Dev 变体,去掉 Copy(只有本文件和 frameworks/uikit.rs 按值使用)。
@@ -620,7 +636,8 @@ pub fn next_inject() -> Option<Inject> {
         }
         // [2026-10-29] `ftext <文字>`:往 SDL 队列压一个 SDL_TEXTINPUT(和键盘/输入法上屏同一个事件),走 window.rs →
         // 输入框 handle_text,含委托拒收分支。命令行按空白切分,所以文字里的 `\s` 当一个空格(`ftext \s` = 单个空格);
-        // 最多 31 字节(SDL_TextInputEvent.text 定长 32)。`fbksp`:压一个退格键按下(SDL_KEYDOWN Backspace)。
+        // 最多 31 字节(SDL_TextInputEvent.text 定长 32)。`fbksp [次数]`:压退格键按下(SDL_KEYDOWN Backspace),
+        // 写了次数就一轮里连压几个(输入法一次清空拼音)。
         Some("ftext") => {
             let text = it.next()?.replace("\\s", " ");
             let bytes = text.as_bytes();
@@ -664,14 +681,17 @@ pub fn next_inject() -> Option<Inject> {
             None
         }
         Some("fbksp") => {
-            unsafe {
-                let mut ev: sdl2::sys::SDL_Event = std::mem::zeroed();
-                ev.key.type_ = sdl2::sys::SDL_EventType::SDL_KEYDOWN as u32;
-                ev.key.keysym.scancode = sdl2::sys::SDL_Scancode::SDL_SCANCODE_BACKSPACE;
-                ev.key.keysym.sym = sdl2::sys::SDL_KeyCode::SDLK_BACKSPACE as i32;
-                sdl2::sys::SDL_PushEvent(&mut ev);
+            let times: u32 = it.next().and_then(|n| n.parse().ok()).unwrap_or(1).min(64);
+            for _ in 0..times {
+                unsafe {
+                    let mut ev: sdl2::sys::SDL_Event = std::mem::zeroed();
+                    ev.key.type_ = sdl2::sys::SDL_EventType::SDL_KEYDOWN as u32;
+                    ev.key.keysym.scancode = sdl2::sys::SDL_Scancode::SDL_SCANCODE_BACKSPACE;
+                    ev.key.keysym.sym = sdl2::sys::SDL_KeyCode::SDLK_BACKSPACE as i32;
+                    sdl2::sys::SDL_PushEvent(&mut ev);
+                }
             }
-            log_line("INJECT fbksp(SDL_KEYDOWN Backspace)");
+            log_line(&format!("INJECT fbksp(SDL_KEYDOWN Backspace){} 次", times));
             None
         }
         // [2026-10-06 第十轮 R10-A3] `lowmem`:往 SDL 队列压一个 SDL_APP_LOWMEMORY(与 iOS/安卓系统低内存警告同一个事件),

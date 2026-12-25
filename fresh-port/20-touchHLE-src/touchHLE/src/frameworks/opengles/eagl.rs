@@ -67,12 +67,11 @@ thread_local! {
         const { std::cell::Cell::new((0, 0, 0)) };
 }
 
-// [2026-10-06 第十轮 R10-A2] iOS 快路径的浮层画布纹理(建在游戏上下文里):(纹理名, 画布宽, 画布高, 是否叠加,
+// [2026-10-06 第十轮 R10-A2] 快路径的浮层画布纹理(建在游戏上下文里):(纹理名, 画布宽, 画布高, 是否叠加,
 // 有内容的矩形 x0, y0, x1, y1 [GL 坐标,左闭右开])。
 // 合成器在运行循环里只把「找全屏层时被跳过的小浮层」画进一张透明的整屏画布,读回变动区域交给这里上传
 // (upload_fastpath_overlay_region);快路径出帧时在游戏画面之上半透明叠加这张纹理(draw_overlay_texture),
 // 公告板正文、好友村搜索框等浮层照原版可见,又不必为它们退回每帧整屏回读的慢路径。
-#[cfg(target_os = "ios")]
 thread_local! {
     static OVERLAY_TEX: std::cell::Cell<(GLuint, u32, u32, bool, (u32, u32, u32, u32))> =
         const { std::cell::Cell::new((0, 0, 0, false, (0, 0, 0, 0))) };
@@ -585,7 +584,7 @@ unsafe fn present_bound_texture_preserving_state(
     rotation_matrix: crate::matrix::Matrix<2>,
     virtual_cursor_visible_at: Option<(f32, f32, bool)>,
     window_default_fbo: GLuint,
-    // [2026-10-06 第十轮 R10-A2] 画完主纹理后再叠加的浮层(只有 iOS 快路径会传),见 FastpathOverlay。
+    // [2026-10-06 第十轮 R10-A2] 画完主纹理后再叠加的浮层(只有直接上屏时会传),见 FastpathOverlay。
     overlay: Option<FastpathOverlay>,
 ) {
     let old_arrays = {
@@ -651,12 +650,15 @@ unsafe fn present_bound_texture_preserving_state(
     // Draw the quad
     log_once!("[appframe] 首次 EAGL present_renderbuffer → present_frame(app 自身渲染首帧;已绑默认 VAO 的 EAGL 上下文)");
     present_frame(gles, viewport, full_size, rotation_matrix, virtual_cursor_visible_at, window_default_fbo);
-    #[cfg(target_os = "ios")]
     if let Some(overlay) = overlay {
         draw_overlay_texture(gles, viewport, overlay);
+        let dumped = if crate::window::test_canvas_active() {
+            (0, 0, full_size.0, full_size.1)
+        } else {
+            viewport
+        };
+        crate::mole_diag::dump_frame_again(gles, dumped);
     }
-    #[cfg(not(target_os = "ios"))]
-    let _ = overlay;
 
     // [MoleWorld iOS · 性能] 不再每帧删除 present 纹理——它被 PRESENT_TEX 缓存下来供下一帧复用
     // (尺寸变化或上下文重建时会在上面重建)。这样每帧省掉一次驱动侧的纹理分配+释放。
@@ -727,7 +729,6 @@ unsafe fn present_bound_texture_preserving_state(
 /// [2026-10-06 第十轮 R10-A2] 快路径要叠加的浮层:浮层画布纹理、画布尺寸、有内容的矩形(GL 坐标 x0, y0, x1, y1)、
 /// 画布的旋转(浮层画布与合成画布同为竖屏画布,用窗口方向的旋转;游戏帧本身是横屏不旋转)。
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(super) struct FastpathOverlay {
     texture: GLuint,
     canvas: (u32, u32),
@@ -740,7 +741,6 @@ pub(super) struct FastpathOverlay {
 /// 实测好友村帧率从 24.5 掉到 14.5。映射与 present_frame 一致:顶点 v 对应纹理坐标 R·(v/2)+0.5(绕中心旋转),
 /// 所以纹理坐标 tc 处的顶点是 v = 2·R⁻¹·(tc−0.5)。不清屏。只在 present_bound_texture_preserving_state
 /// 存还状态的区间里调用。
-#[cfg(target_os = "ios")]
 unsafe fn draw_overlay_texture(
     gles: &mut dyn GLES,
     viewport: (u32, u32, u32, u32),
@@ -792,7 +792,6 @@ unsafe fn draw_overlay_texture(
 }
 
 /// [2026-10-06 第十轮 R10-A2] 快路径下没有要叠加的浮层(浮层消失、改走完整合成等):停止叠加。纹理留着复用。
-#[cfg(target_os = "ios")]
 pub(crate) fn set_fastpath_overlay_inactive() {
     OVERLAY_TEX.with(|c| {
         let (texture, width, height, _, content) = c.get();
@@ -805,7 +804,6 @@ pub(crate) fn set_fastpath_overlay_inactive() {
 /// 纹理不存在或画布尺寸变了就新建一张全透明的(区域以外本来就是透明的,不必整张重传)。
 /// 结束时游戏上下文保持为当前上下文,SDL 随之把游戏视图挂回窗口(合成时切到内部上下文挂上的是内部视图)。
 /// 返回 false = 当前线程没有游戏上下文。
-#[cfg(target_os = "ios")]
 pub(crate) unsafe fn upload_fastpath_overlay_region(
     env: &mut Environment,
     canvas: (u32, u32),
@@ -1039,7 +1037,6 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
     };
     // [2026-10-06 第十轮 R10-A2] 合成器备好了浮层画布、且这次找全屏层时确实跳过了浮层,就叠加上去
     // (浮层画布是竖屏画布,用窗口方向的旋转)。浮层刚消失时 skipped_overlays 已为空,不会叠出残影。
-    #[cfg(target_os = "ios")]
     let overlay = {
         let (texture, canvas_w, canvas_h, active, content) = OVERLAY_TEX.with(|c| c.get());
         if active
@@ -1056,8 +1053,6 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
             None
         }
     };
-    #[cfg(not(target_os = "ios"))]
-    let overlay = None;
     let virtual_cursor_visible_at = env.window.as_mut().unwrap().virtual_cursor_visible_at();
     // [MoleWorld iOS] 窗口真实默认 framebuffer(桌面/安卓=0),传给 present_frame 绑定。
     let window_default_fbo = env.window.as_ref().unwrap().default_framebuffer();

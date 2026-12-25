@@ -388,8 +388,8 @@ pub fn handle_backspace(env: &mut Environment, text_view: id) {
         return;
     }
     let new_text: id = msg![env; curr substringToIndex:(len - 1)];
+    // substringToIndex: 返回的是自动释放对象,这里不能再放(见 ui_text_field.rs 的 handle_backspace)。
     () = msg![env; text_view setText:new_text];
-    release(env, new_text);
 }
 
 pub fn handle_return(env: &mut Environment, text_view: id) {

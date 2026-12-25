@@ -187,6 +187,12 @@ fn village_busy(env: &mut Environment) -> Option<&'static str> {
         return Some("加载画面开着");
     }
     let gm = singleton(env, "GameManager", "sharedManager");
+    // 首充礼包窗口挂在村庄界面层上却不带 tag(0x38052c),hasTopView 只认 tag > 0(0x1b798),认不出;它的待办在弹出那一刻
+    // 就清了,被重新进村拆掉的话奖励再也领不到。
+    let ui = read_id_at(env, gm.to_bits() + ivar_offset(env, 0xb03200, 240));
+    if find_node_by_class(env, ui, "FirstChargeGiftsLayer", 13) != nil {
+        return Some("首充礼包开着");
+    }
     for (name, want, why) in [
         ("isInteractEnabled", 1u8, "村庄暂时不能操作(引导、提示框或动画中)"),
         ("hasTopView", 0, "有界面开着"),
@@ -315,10 +321,16 @@ fn watch_enter(env: &mut Environment, since: Instant) {
     }
     let d = director(env);
     let paused: ConstPtr<u8> = Ptr::from_bits(d.to_bits() + ivar_offset(env, 0xb06d18, 48));
-    if env.mem.read(paused) != 0 || waited < Duration::from_secs(8) {
+    // nextScene_ 非空 = 村庄已经装好,只差下一帧换场景(装载刚好拖过 8 秒,或装载时锁屏、切走又回来)。这时再调 startGame 会走到
+    // 0x192c8 的 popScene,把唯一的场景弹掉,画面从此定死。
+    let next = read_id_at(env, d.to_bits() + ivar_offset(env, 0xb06cf0, 60));
+    if next != nil || env.mem.read(paused) != 0 || waited < Duration::from_secs(8) {
         return;
     }
     log!("[重排] 加载层 8 秒没有进村,直接补调进村");
+    // 加载层自己的 update: 可能还没跑过(刚打开就切了后台),先停掉,免得它随后再进一次村。
+    let loading = singleton(env, "LoadingLayer", "sharedInstance");
+    send(env, loading, "unscheduleAllSelectors");
     STAGE.with(|c| c.set(None));
     let sm = singleton(env, "SceneMannager", "sharedManager");
     let s = sel(env, "setCurSceneId:");

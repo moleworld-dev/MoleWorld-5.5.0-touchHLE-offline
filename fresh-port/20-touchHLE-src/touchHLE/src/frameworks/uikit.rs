@@ -225,6 +225,9 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
     use crate::window::Event;
     use crate::window::TextInputEvent;
 
+    crate::mole_host::restart_audio_after_interruption();
+    crate::audio::openal::reopen_lost_devices();
+
     // [扫描修 2026-09-15] F12-1:队首系统弹框还没挂上就在这里挂到 keyWindow
     // (show 时只入队;keyWindow 未建好 / 作弊菜单开着时下一轮再试)。
     ui_view::ui_alert_view::begin_round(env);

@@ -2744,6 +2744,7 @@ pub fn run_text_command(env: &mut Environment, line: &str) -> DevResult {
             ["hist"] => toggle_hist(env, 80),
             ["hist", rows] => toggle_hist(env, parse_command_number(rows, "行数")?),
             ["tree"] => dump_scene_tree(env),
+            ["layers"] => Ok(crate::frameworks::core_animation::ca_eagl_layer::describe_layers(env)),
             ["unlock"] => unlock_interaction(env),
             ["store"] => open_building_store(env),
             // [2026-12-24 第二十轮] 运行中改画布大小(要以 MOLE_TEST_CANVAS 启动),模拟折叠屏开合、分屏、iPad 窗口缩放。
