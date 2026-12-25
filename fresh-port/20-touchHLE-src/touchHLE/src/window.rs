@@ -1056,7 +1056,8 @@ pub struct Window {
     controllers: Vec<sdl2::controller::GameController>,
     dpad_state: DpadState,
     stick_active: bool,
-    _sensor_ctx: sdl2::SensorSubsystem,
+    sensor_ctx: sdl2::SensorSubsystem,
+    /// 只在游戏要读加速度的时候打开,见 [Window::set_accelerometer_enabled]。
     accelerometer: Option<sdl2::sensor::Sensor>,
     virtual_cursor_last: Option<(f32, f32, bool, bool)>,
     virtual_cursor_last_unsticky: Option<(f32, f32, Instant)>,
@@ -1360,18 +1361,6 @@ impl Window {
         let controller_ctx = sdl_ctx.game_controller().unwrap();
 
         let sensor_ctx = sdl_ctx.sensor().unwrap();
-        let mut accelerometer: Option<sdl2::sensor::Sensor> = None;
-        if let Ok(num_sensors) = sensor_ctx.num_sensors() {
-            for sensor_idx in 0..num_sensors {
-                if let Ok(sensor) = sensor_ctx.open(sensor_idx) {
-                    if sensor.sensor_type() == sdl2::sensor::SensorType::Accelerometer {
-                        log!("Accelerometer detected: {}.", sensor.name());
-                        accelerometer = Some(sensor);
-                        break;
-                    }
-                }
-            }
-        }
 
         #[cfg(target_os = "macos")]
         let max_height = window.size().1;
@@ -1408,8 +1397,8 @@ impl Window {
                 active: false,
             },
             stick_active: false,
-            _sensor_ctx: sensor_ctx,
-            accelerometer,
+            sensor_ctx,
+            accelerometer: None,
             virtual_cursor_last: None,
             virtual_cursor_last_unsticky: None,
             virtual_accelerometer_last: None,
@@ -2726,6 +2715,28 @@ impl Window {
         let controller = self.controllers.remove(idx);
         log!("Warning: Controller disconnected: {}", controller.name());
     }
+
+    /// 打开或关掉设备的加速度计。真机上它也只在 `UIAccelerometer` 有代理时才工作;这个游戏只有黄金岛的
+    /// 「沙滩WC」小游戏用得到,一直开着就是每秒白采样几十次。
+    /// 必须在宿主主栈上调用(Environment::on_parent_stack_in_coroutine)。
+    pub fn set_accelerometer_enabled(&mut self, enabled: bool) {
+        assert!(self.on_main_stack);
+        if !enabled {
+            self.accelerometer = None; // SDL_SensorClose
+            return;
+        }
+        if self.accelerometer.is_some() {
+            return;
+        }
+        let num_sensors = self.sensor_ctx.num_sensors().unwrap_or(0);
+        self.accelerometer = (0..num_sensors)
+            .filter_map(|sensor_idx| self.sensor_ctx.open(sensor_idx).ok())
+            .find(|sensor| sensor.sensor_type() == sdl2::sensor::SensorType::Accelerometer);
+        if let Some(ref accelerometer) = self.accelerometer {
+            log!("Accelerometer detected: {}.", accelerometer.name());
+        }
+    }
+
     pub fn print_accelerometer_notice(&self, options: &Options) {
         log!("This app uses the accelerometer.");
 
