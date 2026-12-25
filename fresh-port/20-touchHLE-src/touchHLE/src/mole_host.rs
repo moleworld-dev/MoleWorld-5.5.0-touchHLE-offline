@@ -254,3 +254,31 @@ fn android_write_notification(delay_secs: f64, body: &str, action: &str) -> bool
     }
     true
 }
+
+// ───────────────────────── 照片进系统相册 ─────────────────────────
+//
+// 原版拍照、魔法密码截图用 UIImageWriteToSavedPhotosAlbum 存进系统相册。宿主先把 PNG 写进数据目录的 screenshots
+// (ui_image.rs 的 save_image_to_host_album),再由这里交给系统相册。安卓:那是应用专属目录,相册不收录、卸载还会一起删掉,
+// MainActivity 把里面的照片搬进「图片/摩尔庄园HD」。iOS:写进「照片」App,第一次弹系统授权框。桌面:文件本来就找得到。
+
+/// 有一张新照片写好了,交给系统相册。
+#[allow(unused_variables)]
+pub fn publish_photo(env: &mut Environment, path: &std::path::Path) {
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn MoleWorld_Photo_Save(path: *const std::ffi::c_char);
+        }
+        if let Ok(path) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {
+            unsafe { MoleWorld_Photo_Save(path.as_ptr()) };
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        // 与 MainActivity.COMMAND_PHOTO_SAVED 一致。
+        const COMMAND_PHOTO_SAVED: u32 = 0x8005;
+        if !send_android_message(env, COMMAND_PHOTO_SAVED, 0) {
+            log!("[相册] 安卓:通知相册收录照片的消息没发出去");
+        }
+    }
+}
