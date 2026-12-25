@@ -1237,6 +1237,16 @@ fn run_action(env: &mut Environment, action: Action) {
                 log!("[MOLEMENU] {} {} == nil", class, shared);
                 return;
             }
+            // [2026-12-24] 原版 -[CommonEffectController formDayToNight]@0x321d20 先看「夜色特效」开关,关着(新装默认)就直接返回,
+            // 点「切到夜晚」没有任何反应。点了就是要看夜景:先照标题页设置把开关打开。
+            if method == "formDayToNight" {
+                let settings = game_singleton(env, "GameSettings", "sharedInstance");
+                if settings != nil {
+                    let set_off = sel(env, "setIsNightEffectOff:");
+                    let off = false;
+                    let _: () = msg_send(env, (settings, set_off, off));
+                }
+            }
             let s = sel(env, method);
             let _: () = msg_send(env, (obj, s));
             log!("[MOLEMENU] {} {}", class, method);
