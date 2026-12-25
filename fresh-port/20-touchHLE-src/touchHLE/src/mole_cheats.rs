@@ -8813,6 +8813,8 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
             && matches!(sel, "touchBegan:" | "touchMove:" | "touchEnd:" | "beginToEdit:"))
         // [2026-12-13] 宽屏:抽屉里的新手引导箭头跟着抽屉贴右(见 intercept 里的 ArrowSprite 臂)。
         || (class == "ArrowSprite" && sel == "setArrowPos:direction:")
+        // [2026-12-24 第二十轮] 活动公告板关闭时先保住自己(见 intercept 里的 ActivityBulletinLayer 臂)。
+        || (class == "ActivityBulletinLayer" && sel == "closeActionCenter")
         // [2026-11-07 第十九轮 R19-E-3] 小游戏期间 iOS 边缘系统手势延迟(见 mini_game_edge_gestures)。
         || (class == "MiniGameManager"
             && matches!(
@@ -10860,6 +10862,19 @@ fn mini_game_edge_gestures(starting: bool) {
     log!("[小游戏] {}", if starting { "进场" } else { "退场" });
 }
 
+/// [2026-12-24 第二十轮] 让某个参数寄存器里的对象活到本次事件结束(自动释放池排空时才析构),真方法照常执行。
+/// 用途:原版有几处先把对象移出唯一持有者、再读它的成员。iOS 上刚释放的内存内容还在,碰巧读得到;touchHLE 释放即清零,读到 0。
+fn keep_alive_for_guest(env: &mut Environment, reg: usize) {
+    let r = env.cpu.regs();
+    let saved = [r[0], r[1], r[2], r[3]];
+    let obj: id = Ptr::from_bits(saved[reg]);
+    if obj != nil {
+        retain(env, obj);
+        autorelease(env, obj);
+    }
+    env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+}
+
 pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     if class == "MiniGameManager" {
         if sel == "startMiniGame:playType:callbackTarget:select:" {
@@ -10904,6 +10919,21 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             log!("[占卜] 奖池已取到,忽略 8 秒超时回调的 {}", sel);
             return true;
         }
+    }
+    // [2026-12-24 第二十轮] 活动公告板领奖(或点确定)后活动中心关不掉、中间一片空白:-[ActivityBulletinLayer closeActionCenter]
+    // @0x3a8c78 先用 detach(0x3a8c8c)把自己移出父节点——那是唯一的持有者,当场析构清零——再读 selector_/target_(0x3a8cb4 起)
+    // 去通知 -[ActionCenterLayer closeActionLayer],读到 0,收尾(注销触摸、恢复村庄界面)整个没跑。先保住它。
+    if class == "ActivityBulletinLayer" && sel == "closeActionCenter" {
+        keep_alive_for_guest(env, 0);
+        return false;
+    }
+    // [2026-12-24 第二十轮] 漂流瓶点开后奖励到账、瓶子图却留在村里:-[Object processTouched]@0x3e100 在 0x3e3fe 先把自己移出
+    // 物件表(唯一的持有者),再在 0x3e440 读精灵指针去移除图片,读到 0。不 return,removeObject: 的其它处理照常。
+    if class == "ObjectManager"
+        && sel == "removeObject:"
+        && env.cpu.regs()[14] & !1u32 == 0x3e402
+    {
+        keep_alive_for_guest(env, 2);
     }
     // [2026-12-24 第二十轮] 占卜一次抽到多件物品时逐件摆放。-[VillageMenuLayer onAddAllDivineGifts]@0x62cd4 把当前这件
     // 交给 Porter 后先 removeObjectAtIndex:(0x62e6a,数组是奖品唯一的持有者,当场释放),再向它要编号去问
