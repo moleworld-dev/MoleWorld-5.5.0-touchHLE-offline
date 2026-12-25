@@ -49,7 +49,7 @@
 
 ### 🔧 从源码构建（可选）
 
-1. 进 `fresh-port/20-touchHLE-src/touchHLE/`，执行 `cargo build --release`（vendor 依赖已摊平为普通文件，无需初始化子模块；boost 由构建脚本自动下载）。
+1. 进 `fresh-port/20-touchHLE-src/touchHLE/`，执行 `cargo build --release`（vendor 依赖已摊平为普通文件，无需初始化子模块；CMake 和 boost 要先装好：macOS 用 `brew install cmake boost`，Windows 把 boost 解压后的文件夹改名为 `vendor/boost`，Linux 需要的包见 `.github/workflows/build-release.yml` 的 Linux 段）。
 2. macOS 上双击 `launchers/` 里的启动脚本即可运行；也可手动执行
    `./target/release/touchHLE "<仓库>/fresh-port/01-cracked/Payload/MoleWorld.app" --landscape-right --device-family=ipad`。
 3. 启动脚本一览（都在 `launchers/`）：
