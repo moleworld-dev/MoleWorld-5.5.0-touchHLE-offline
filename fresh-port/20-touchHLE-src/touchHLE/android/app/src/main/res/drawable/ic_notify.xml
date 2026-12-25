@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 庄园提醒在状态栏里的小图标:白色小苗(系统只用它的形状,颜色由系统定) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11,21h2v-7c4.5,0 8,-3.2 8,-8.5c-4.4,0 -7.6,1.8 -8.8,5c-1.2,-2.4 -3.9,-3.8 -9.2,-3.8c0,4.6 3,7.3 8,7.3z" />
+</vector>
