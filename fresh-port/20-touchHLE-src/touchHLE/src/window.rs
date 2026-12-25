@@ -3028,6 +3028,17 @@ impl Window {
         }
 
         let gl_ctx = self.window.gl_create_context()?;
+        // [2026-12-24 第二十轮] 没装显卡驱动的电脑、远程桌面只有 OpenGL 1.1:SDL 要不到 2.1 就退回 1.1 还算成功,要到第一次
+        // 用离屏画布才崩,弹出来是一句英文。这里就当没建起来,让 create_gles1_ctx 弹中文说明。没有这个函数本来也玩不了。
+        #[cfg(windows)]
+        if matches!(version, GLVersion::GL21Compat)
+            && self
+                .video_ctx
+                .gl_get_proc_address("glGenFramebuffersEXT")
+                .is_null()
+        {
+            return Err("only OpenGL 1.1 is available".to_string());
+        }
 
         // [MoleWorld] macOS 26 的窗口服务器对【未同步上屏】的 GL 窗口(尤其独立 Space + 高频刷新)
         // 会合成出闪烁(渲染内容平滑、上屏却闪)。MOLE_VSYNC 让 swap 同步到显示器刷新来消除:
