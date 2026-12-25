@@ -1155,9 +1155,9 @@ impl Window {
             attr.set_context_profile(sdl2::video::GLProfile::GLES);
 
             // Disable blocking of event loop when app is paused.
-            // [补完 2026-09-15] 保持非阻塞:切后台时由 Window::suspend_until_foreground 自己循环 poll 等回前台
-            // (这样能先让游戏跑完失活回调,挂起期间也收得到 SDL_QUIT / SDL_APP_TERMINATING);EGL 上下文的
-            // 备份/恢复仍由 SDL 在 pump 里完成。
+            // [2026-12-24 第二十轮] 这条提示在上面 sdl_ctx.video() 之后才设,而 SDL 在建视频设备时(SDL_androidvideo.c 的
+            // Android_CreateDevice)就读走了,所以实际跑的是默认的「会阻塞的」事件泵:切后台后 pump 停在 SDL 里,回前台才返回。
+            // 切后台、锁屏、退出的流程都是在这种泵下跑通的,别把这行挪到前面去;Window::suspend_until_foreground 两种泵都能用。
             sdl2::hint::set("SDL_ANDROID_BLOCK_ON_PAUSE", "0");
         }
 
@@ -1242,7 +1242,9 @@ impl Window {
             // viewport()/触摸映射全基于 drawable_size 自动跟随。仅 iOS/Android 全屏路径,Mac 走 else 窗口
             // 路径不受影响(铁律:iOS 渲染改动不污染 Mac)。env 门控,默认不开,真机 opt-in 实测。
             let mut wb = video_ctx.window(title, width, height);
-            wb.fullscreen().opengl();
+            // [2026-12-24 第二十轮] 用「桌面全屏」而不是独占全屏:独占全屏要按建窗时的尺寸去匹配显示模式,切后台、锁屏、
+            // 折叠屏开合回来时屏幕尺寸对不上就匹配失败,全屏样式不再补上,状态栏、导航栏一直留在画面上。
+            wb.fullscreen_desktop().opengl();
             // [同步 iOS 2026-09-16] 移植自 iOS 分支 c9ad2b6:真机默认开高 DPI(原生像素呈现,画面清晰),MOLE_HIDPI=0 可关;
             // 其它平台(安卓全屏)保持环境变量 opt-in。iOS 没有环境变量,沿用 env 门控会退回点分辨率而变糊。
             let hidpi = std::env::var("MOLE_HIDPI")
@@ -2132,7 +2134,7 @@ impl Window {
                     // [补完 2026-09-15] 上游 TODO(回到前台后重新打开轮询)已实现:Android 上
                     // frameworks/uikit.rs 先在模拟器线程给游戏发失活/进后台回调,再调
                     // [Window::suspend_until_foreground] 自己 poll 等回前台,返回前把轮询恢复为 true。
-                    // 这里暂停轮询仍然必要:SDL(BLOCK_ON_PAUSE=0)在 SDL_APP_DIDENTERBACKGROUND 被取走后的
+                    // 这里暂停轮询仍然必要:SDL 在 SDL_APP_DIDENTERBACKGROUND 被取走后的
                     // 下一次 pump 就会备份 EGL 上下文(MakeCurrent NULL);若继续轮询,游戏还没收到失活回调、
                     // 可能还在画帧,上下文就被摘掉了。停轮询把这一步推迟到挂起循环里、游戏回调跑完之后。
                     // iOS 仍按上游在 uikit.rs 里退出,不会回来。
@@ -2483,7 +2485,8 @@ impl Window {
     /// `Environment::on_parent_stack_in_coroutine` 在主栈上调用本方法(Android 的 SDL poll 会走 JNI)。
     /// 挂起期间不跑 guest、不渲染:自己循环 poll SDL 事件,每轮排空队列后休眠 [SUSPEND_POLL_INTERVAL]
     /// ([补完 2026-09-15] 前 [SUSPEND_FAST_ROUNDS] 轮不休眠,见该常量)。
-    /// - Android(SDL_ANDROID_BLOCK_ON_PAUSE=0,vendor/SDL 的 Android_PumpEvents_NonBlocking):取走
+    /// - Android(下面按非阻塞泵 Android_PumpEvents_NonBlocking 说明;实际生效的是阻塞泵,见 Window::new 里那条提示的说明,
+    ///   备份上下文之后 pump 会停住直到回前台,其余次序相同):取走
     ///   SDL_APP_DIDENTERBACKGROUND 后,下一次 pump 置 isPaused,再下一次 pump 备份 EGL 上下文(MakeCurrent
     ///   NULL、backup_done=1;Java 侧 onNativeSurfaceDestroyed 最多等约 490ms 就是在等它,之后才销毁
     ///   EGLSurface)。[补完 2026-09-15] 注意 SDL_PollEvent 每个排空周期(取到 SDL_POLLSENTINEL 为止)只 pump
@@ -3248,7 +3251,7 @@ impl Window {
                 sdl2_sys::SDL_SetWindowResizable(window_raw, sdl2_sys::SDL_bool::SDL_TRUE);
             }
             self.window
-                .set_fullscreen(sdl2::video::FullscreenType::True)
+                .set_fullscreen(sdl2::video::FullscreenType::Desktop)
                 .unwrap();
         }
 
