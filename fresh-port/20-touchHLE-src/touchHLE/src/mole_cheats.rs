@@ -8757,6 +8757,8 @@ pub fn intercept_wants(class: &str, sel: &str) -> bool {
         ))
         // [2026-12-24 第二十轮] 宽屏:进村时把镜头夹进可活动范围(见 village_view_clamp)。
         || (class == "VillageLayer" && sel == "initIconParent")
+        // [2026-12-24 第二十轮] 客服页四个按钮弹完「网络错误」照样停画面,整局定住(见 intercept 同名臂)。
+        || (class == "CustomerServiceLayer" && sel == "pauseGame")
         // [2026-12-24 第二十轮] 宽屏:拍照相框列表的可见宽(见 photo_list_fit)。
         || (class == "CCTableView"
             && matches!(sel, "tableViewWithDataSource:size:" | "reloadData")
@@ -11582,6 +11584,10 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             env.cpu.regs_mut()[i] = *v;
         }
         return false;
+    }
+    // 客服页的反馈网页早已关停,永远等不到关闭回调 onFeedbackViewClosed 来恢复:不停画面(0x3a4b44 等四处)。
+    if class == "CustomerServiceLayer" && sel == "pauseGame" {
+        return true;
     }
     if class == "CCTableView" && ui43_mode() {
         let lr = env.cpu.regs()[14] & !1u32;
