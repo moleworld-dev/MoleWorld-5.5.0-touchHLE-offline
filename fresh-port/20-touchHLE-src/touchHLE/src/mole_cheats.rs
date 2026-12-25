@@ -8382,7 +8382,8 @@ fn wants_impl<const EVER: bool>(class: &str, sel: &str) -> bool {
         //   加进上面的 CLASSES:那样开关关着时,这些类的每条消息(地图对象每帧的 innerupdate:/visit、小游戏每帧的更新)也要 to_string 两次、
         //   走完整条比较链,还会被 mole_dev/mole_items/mole_activity 的子拦截看到,改变现有路由。门控写法下关着时只多几次原子读。
         //   臂本身仍按类名精确匹配(小游戏按调用点 LR 匹配),别的类的同名方法进来只会被放行。
-        //   CLASSES 里的 FishingGame/MinerGame 原本只给已删掉的 getRewardCoin:/getRewardXp: 臂用,现在没有臂再用;保留是为了不改变消息路由。
+        //   CLASSES 里的 FishingGame 原本只给已删掉的 getRewardCoin:/getRewardXp: 臂用,现在没有臂再用;保留是为了不改变消息路由。
+        //   MinerGame 现在给 makePoint:/canBuild:frontId: 用(见 intercept 开头),不能删。
         || (gate(|| FREE_QUEST.load(O)) && sel == "shellsNeeded")
         || (gate(|| INSTANT_BUILD.load(O)) && sel == "getBuildTime:")
         || (gate(|| NO_COOLDOWN.load(O)) && sel == "getLastCooldownTime")
@@ -11077,6 +11078,21 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
             }
         }
         // MiniGameManager 的其它钩子在下面照常处理。
+    }
+    // [2026-12-25 第二十轮] 挖矿进场偶尔永久卡死:-[MinerGame makePoint:]@0x1387a8 随机找落点,离别的石头太近就重来
+    // (0x13886c),没有次数上限。15 块要在 460×270 的框里两两错开 70 以上,前面的摆得不巧时一个空位都不剩,主线程永远转不
+    // 出来(模拟 20 万局,约每 150 局一次)。摆得下的局几乎都在 2 万次以内摆好,试满就地放下:最多和旁边那块叠住一部分,
+    // updateAllStone@0x139bb0 逐块判距离,照样敲得到。敲碎后重生走同一个方法(0x139654):第 0 块重生不查距离(0x138710),
+    // 会占掉别的石头的原位,之后那块重生也可能没有空位(约每万局一次),同样靠这里放行。
+    if class == "MinerGame" {
+        static TRIES: AtomicU32 = AtomicU32::new(0);
+        if sel == "makePoint:" {
+            TRIES.store(0, O);
+        } else if sel == "canBuild:frontId:" && TRIES.fetch_add(1, O) >= 20_000 {
+            log!("[挖矿] 框里没有空位了,这块石头就地放下");
+            env.cpu.regs_mut()[0] = 1;
+            return true;
+        }
     }
     // [2026-12-13 第十九轮补查 R19N-5] 占卜屋不联网进不去的分支:-[MiniGameManager enterMiniGame:stage:] 在 0xf44ae 调
     // [GameManager setIsInteractEnabled:] 恢复村庄后直接返回(返回地址 0xf44b2),同样不经过 endMiniGame。
