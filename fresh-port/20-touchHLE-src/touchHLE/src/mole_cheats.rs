@@ -9461,6 +9461,7 @@ fn ui43_center_on_enter(env: &mut Environment) {
                 }
             }
         }
+        ui43_fill_fishing(env, recv, off, &s);
     }
     if ui43_debug() {
         let cn = ui43_cls_name(env, recv);
@@ -9475,6 +9476,200 @@ fn ui43_center_on_enter(env: &mut Environment) {
     for (i, v) in saved.iter().enumerate() {
         env.cpu.regs_mut()[i] = *v;
     }
+}
+
+/// [2026-12-24 第二十轮] 钓鱼小游戏里把东西摆到(或移到)屏幕边外的调用点,返回地址已去 Thumb 位。
+#[inline]
+fn fishing_edge_site(lr: u32) -> bool {
+    // 每条消息都要过这一关,先用地址范围筛掉绝大多数。
+    (0x15a0e8..=0x1a44b2).contains(&lr) && matches!(
+        lr,
+        0x1a44b2 | 0x15a34e | 0x15f568 // setPosition::鱼入场、云绕回左边、潜水小人入场
+            | 0x1602c2 | 0x15ff0a | 0x16015e | 0x1601c2 // moveFishes: 第一段
+            | 0x1602e2 | 0x16017a // moveFishes: 第二段(游出屏幕)
+            | 0x1604f4 // moveFishes: 单段横穿
+            | 0x160732 | 0x160bcc // goldFishMove:、moveWasts:
+            | 0x15a0e8 | 0x15a266 // cloudsMove
+            | 0x15f652 | 0x164708 // 潜水小人游过去、游回来
+    )
+}
+
+thread_local! {
+    /// moveFishes: 第一段移动的时长被放大了多少倍;原版第二段用的是同一个时长。
+    static FISHING_LEG: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// [2026-12-24 第二十轮] 钓鱼小游戏:鱼、垃圾、云、潜水小人的进场点和退场点都是拿 winSize.宽 算在屏幕外的(原版在 4 吋 iPhone 上
+/// 就是这样自动变宽)。宽屏下 winSize 对小游戏报 1024,这些点落在画面里,鱼就从海中间冒出来、游到一半消失,小人停在右边露半截。
+/// 这里在调用处把参数换算成“拿真实屏宽 W 算”的结果,坐标仍是根层局部坐标(屏幕左边 = −off,右边 = 1024 + off):
+/// 屏幕内的目标点按比例铺开,时长按新旧路程之比放大,游动速度不变。只改寄存器,随后照常执行原方法。
+fn fishing_edge_fix(env: &mut Environment, is_move: bool) {
+    let off = ui43_offset_x(env);
+    if off < 1.0 || !ui43_mode() {
+        return;
+    }
+    let regs = *env.cpu.regs();
+    let lr = regs[14] & !1u32;
+    if !is_move {
+        let x = f32::from_bits(regs[2]);
+        let nx = match lr {
+            0x1a44b2 if x > UI43_W => x + off,
+            0x1a44b2 if x >= 0.0 => return,
+            0x1a44b2 | 0x15a34e | 0x15f568 => x - off,
+            _ => return,
+        };
+        env.cpu.regs_mut()[2] = nx.to_bits();
+        return;
+    }
+    // +[CCMoveTo actionWithDuration:position:](r2=时长, r3=x, [sp]=y)
+    let t = f32::from_bits(regs[2]);
+    let x = f32::from_bits(regs[3]);
+    let y: f32 = env.mem.read(ConstPtr::<f32>::from_bits(regs[13]));
+    let (nx, k) = match lr {
+        // 目标点落在整个屏宽上:x 按比例铺开,时长跟着路程走。鱼对象:moveFishes: 存在 [sp+0x24],另两处在 r11。
+        0x1602c2 | 0x15ff0a | 0x16015e | 0x1601c2 | 0x160732 | 0x160bcc => {
+            let fish: id = if lr == 0x160732 || lr == 0x160bcc {
+                Ptr::from_bits(regs[11])
+            } else {
+                env.mem.read(ConstPtr::<id>::from_bits(regs[13] + 0x24))
+            };
+            if fish == nil {
+                return;
+            }
+            let pos = env
+                .objc
+                .register_host_selector("position".to_string(), &mut env.mem);
+            let p: CGPoint = ui43_inner(env, |env| msg_send(env, (fish, pos)));
+            env.cpu.regs_mut()[0..4].copy_from_slice(&regs[0..4]);
+            let nx = x * (UI43_W + 2.0 * off) / UI43_W - off;
+            let (px, py) = (p.x, p.y);
+            let (d0, d1) = ((x - px).hypot(y - py), (nx - px).hypot(y - py));
+            let k = if d0 > 1.0 { d1 / d0 } else { 1.0 };
+            FISHING_LEG.with(|c| c.set(k));
+            (nx, k)
+        }
+        // 第二段的目标是 winSize.宽 − 鱼.x,鱼已经摆在真实屏幕外,目标自动正确。
+        0x1602e2 | 0x16017a => (x, FISHING_LEG.with(|c| c.get())),
+        // 单段横穿:目标同上;从左往右时原版按 winSize.宽 − 鱼.x 算路程,比真实路程少 off。
+        0x1604f4 => (x, if x > 1.0 { (x + off) / x } else { 1.0 }),
+        // 云:从左边外飘到右边外,一趟 2x − 1024。
+        0x15a0e8 | 0x15a266 => {
+            let d = 2.0 * x - UI43_W;
+            (x + off, if d > 1.0 { (d + 2.0 * off) / d } else { 1.0 })
+        }
+        // 潜水小人去程:目标 = |起点.x| + winSize.宽,起点已左移,目标自动正确。
+        0x15f652 => {
+            let d = 2.0 * x - UI43_W;
+            (x, if d > 2.0 * off + 1.0 { d / (d - 2.0 * off) } else { 1.0 })
+        }
+        // 潜水小人回程:目标是写死的 −400。
+        0x164708 => {
+            let d = UI43_W - 2.0 * x;
+            (x - off, if d > 1.0 { (d + 2.0 * off) / d } else { 1.0 })
+        }
+        _ => return,
+    };
+    let r = env.cpu.regs_mut();
+    r[2] = (t * k).to_bits();
+    r[3] = nx.to_bits();
+}
+
+/// [2026-12-24 第二十轮] 钓鱼的选关页和游戏页:海浪是 512 宽的图拼的,只够盖 1024 设计宽,宽屏两侧各缺一截(选关页两头断开,
+/// 游戏页海面时不时露出底图),用同一张图两侧各补一块(-[FishingLevelChoose init]@0x166388 给更宽的 iPhone 5 屏补第三块就是
+/// 这个做法);两丛珊瑚的图外侧是直边、本来贴着屏幕边,挪到真实屏幕边。右移量最大 409.5,小于一块浪的 512,一侧一块就够。
+/// 海浪、珊瑚只在 -[FishingGame setBg]@0x15b320 里建,没有触摸判定。只认这两个类和固定尺寸,认不出就什么都不做。
+fn ui43_fill_fishing(env: &mut Environment, recv: id, off: f32, s: &Ui43Sels) {
+    let game = ui43_is_kind(env, recv, "FishingGame");
+    if !game && !ui43_is_kind(env, recv, "FishingLevelChoose") {
+        return;
+    }
+    let children: id = msg_send(env, (recv, s.children));
+    if children == nil {
+        return;
+    }
+    let n: crate::mem::GuestUSize = msg_send(env, (children, s.count));
+    // 先收齐再动手:补图会改子节点数组。
+    let mut kids: Vec<id> = Vec::new();
+    for i in 0..n {
+        let ch: id = msg_send(env, (children, s.oai, i));
+        if ch != nil && ui43_is_kind(env, ch, "CCSprite") {
+            kids.push(ch);
+        }
+    }
+    for ch in kids {
+        let cs: CGSize = msg_send(env, (ch, s.cs));
+        let pos: CGPoint = msg_send(env, (ch, s.pos));
+        let (w, h, x, y) = (cs.width, cs.height, pos.x, pos.y);
+        if (w - 512.0).abs() < 0.5 {
+            if !game {
+                // 选关页:两块从 x=0、512 排起,照左边那块补。
+                if x.abs() < 0.5 {
+                    for nx in [-512.0f32, 1024.0] {
+                        ui43_clone_sprite(env, ch, recv, CGPoint { x: nx, y }, s);
+                    }
+                }
+                continue;
+            }
+            // 游戏页:每块浪带一块副本(在左或在右),两头各再接一块,跟着主块一起动。
+            let subs: id = msg_send(env, (ch, s.children));
+            let m: crate::mem::GuestUSize = if subs == nil {
+                0
+            } else {
+                msg_send(env, (subs, s.count))
+            };
+            if m == 0 {
+                continue;
+            }
+            let copy: id = msg_send(env, (subs, s.oai, 0 as crate::mem::GuestUSize));
+            let p: CGPoint = msg_send(env, (copy, s.pos));
+            let (px, py) = (p.x, p.y);
+            let xs = if px < 256.0 {
+                [px - 512.0, px + 1024.0]
+            } else {
+                [px - 1024.0, px + 512.0]
+            };
+            for nx in xs {
+                ui43_clone_sprite(env, copy, ch, CGPoint { x: nx, y: py }, s);
+            }
+        } else if game
+            && (w - 358.0).abs() < 0.5
+            && (h - 230.0).abs() < 0.5
+            && (x - 179.0).abs() < 2.0
+        {
+            let _: () = msg_send(env, (ch, s.set_pos, CGPoint { x: x - off, y }));
+        } else if game
+            && (w - 293.0).abs() < 0.5
+            && (h - 239.0).abs() < 0.5
+            && (x - 877.0).abs() < 2.0
+        {
+            let _: () = msg_send(env, (ch, s.set_pos, CGPoint { x: x + off, y }));
+        }
+    }
+}
+
+/// 用同一张纹理再建一块精灵,锚点与层级照抄,挂到 `parent` 的 `at` 处。
+fn ui43_clone_sprite(env: &mut Environment, src: id, parent: id, at: CGPoint, s: &Ui43Sels) {
+    let mut r = |n: &str| env.objc.register_host_selector(n.to_string(), &mut env.mem);
+    let (tex_s, make_s, z_s, add_s) = (
+        r("texture"),
+        r("spriteWithTexture:"),
+        r("zOrder"),
+        r("addChild:z:"),
+    );
+    let tex: id = msg_send(env, (src, tex_s));
+    let cls = env.objc.get_known_class("CCSprite", &mut env.mem);
+    if tex == nil || cls == nil {
+        return;
+    }
+    let sp: id = msg_send(env, (cls, make_s, tex));
+    if sp == nil {
+        return;
+    }
+    let ap: CGPoint = msg_send(env, (src, s.ap));
+    let z: i32 = msg_send(env, (src, z_s));
+    let _: () = msg_send(env, (sp, s.set_ap, ap));
+    let _: () = msg_send(env, (sp, s.set_pos, at));
+    let _: () = msg_send(env, (parent, add_s, sp, z));
 }
 
 /// [2026-10-24 iPhone Duo] 标题页右下角那组按钮(设置/帮助/更多游戏/切换账号/弹出钮)在较窄的宽屏上挤到画面中间。
@@ -9666,6 +9861,7 @@ struct Ui43FastSels {
     to_node: u32,
     to_node_ar: u32,
     to_ui: u32,
+    move_to: u32,
 }
 fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
     thread_local! {
@@ -9691,6 +9887,7 @@ fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
                 to_node: r("convertToNodeSpace:"),
                 to_node_ar: r("convertToNodeSpaceAR:"),
                 to_ui: r("convertToUI:"),
+                move_to: r("actionWithDuration:position:"),
             }
         })
     })
@@ -9700,7 +9897,9 @@ fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
 /// 没有任何登记对象时只付一次原子读;命中选择子之后才去读寄存器。`from_host` 见 [UI43_ROOTS] 注释。
 /// 返回 true = 消息已在宿主侧完成(不再派发)。
 pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool {
-    if UI43_ROOTS_LEN.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
+    // 钓鱼在 init 里就摆好了东西,那时根层还没登记,所以按返回地址另外放行。
+    let fishing = fishing_edge_site(env.cpu.regs()[14] & !1u32);
+    if !fishing && UI43_ROOTS_LEN.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
         return false;
     }
     let s = ui43_fast_sels(env);
@@ -9722,6 +9921,10 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
     }
     // 宿主发起 / 本模块正在转发:一律看真实坐标。
     if from_host || ui43_inner_active(env) {
+        return false;
+    }
+    if fishing && (sb == s.set_pos || sb == s.move_to) {
+        fishing_edge_fix(env, sb == s.move_to);
         return false;
     }
     let kind = if sb == s.pos {
