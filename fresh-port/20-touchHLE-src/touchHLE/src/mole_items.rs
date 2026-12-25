@@ -2186,6 +2186,10 @@ fn day_night_clock_jumped() -> bool {
 /// 运行循环受理点,不在帧栈上。
 fn day_night_resync(env: &mut Environment) {
     DAY_NIGHT_NEXT_TRY_MS.store(process_ms() + 2000, Ordering::Relaxed);
+    // 真后台不能碰图形接口(iOS 会直接结束进程),昼夜一翻就要换贴图:回到前台再说。
+    if env.window.as_ref().is_some_and(|w| w.is_backgrounded()) {
+        return;
+    }
     let Some((scene, _)) = scene_and_mode(env) else {
         return;
     };
