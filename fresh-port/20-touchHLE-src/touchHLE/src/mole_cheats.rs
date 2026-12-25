@@ -9445,7 +9445,13 @@ fn ui43_center_on_enter(env: &mut Environment) {
         }
     }
     if !already && !nested {
-        let children: id = msg_send(env, (recv, s.children));
+        // [2026-12-24 第二十轮] 徽章收藏夹的木框是上中下三块拼的,底块挂着计数文字、不算叶子不会被拉伸,只拉上面两块就上下错位,
+        // 所以这一页不拉伸,整页按 1024 设计宽居中(ui43_on_add_child 里同样跳过)。
+        let children: id = if ui43_is_kind(env, recv, "AchieveSystemLayer") {
+            nil
+        } else {
+            msg_send(env, (recv, s.children))
+        };
         if children != nil {
             let n: crate::mem::GuestUSize = msg_send(env, (children, s.count));
             for i in 0..n {
@@ -9529,7 +9535,7 @@ fn ui43_on_add_child(env: &mut Environment) {
         return;
     }
     let off = ui43_offset_x(env);
-    if off < 1.0 {
+    if off < 1.0 || ui43_is_kind(env, recv, "AchieveSystemLayer") {
         return;
     }
     let real_w = UI43_W + off * 2.0;
