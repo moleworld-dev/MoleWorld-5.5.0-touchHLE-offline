@@ -354,6 +354,15 @@ pub fn run_run_loop(
     let is_main_run_loop = env.current_thread == 0;
 
     loop {
+        // [2026-12-24 第二十轮] 真机主线程的主循环每一轮都套着一个自动释放池。这里原来只有触摸和定时器各自带池,排队调用
+        // (performSelector:)里的临时对象全落进 main() 那个永远不清的池:-[LoadingLayer update:] 用
+        // performSelectorOnMainThread: 进村,一趟就漏一万多个对象、十几兆。其它线程由游戏自己建池,不管。
+        let pool: id = if is_main_run_loop {
+            msg_class![env; NSAutoreleasePool new]
+        } else {
+            nil
+        };
+
         let mut sleep_until = None;
 
         // Commit implicit CATransactions
@@ -539,6 +548,10 @@ pub fn run_run_loop(
         // game's AsyncSocket connection (no-op when no streams / offline).
         if is_main_run_loop {
             crate::frameworks::core_foundation::cf_stream::drive_streams(env);
+        }
+
+        if pool != nil {
+            let _: () = msg![env; pool drain];
         }
 
         let limit = Duration::from_millis(1000 / 60);
