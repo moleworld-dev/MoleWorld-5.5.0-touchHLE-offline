@@ -196,6 +196,8 @@ thread_local! {
     // 底部 toast 文本(最近一次操作反馈);删本地存档的二次确认待定态。
     static TOAST: RefCell<String> = const { RefCell::new(String::new()) };
     static PENDING_RESET: Cell<bool> = const { Cell::new(false) };
+    // [2026-12-24 第二十轮] 上一次点「要再点一次确认」的按钮的时刻,见 confirm_too_soon。
+    static CONFIRM_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     // [扫描修 2026-09-15] toast 版本号:动作自己写了 toast 时,handle_touch 不再用「已执行」覆盖。
     static TOAST_GEN: Cell<u64> = const { Cell::new(0) };
     // [扫描修 2026-09-15] 开发工具不可回退动作(时间旅行/快照恢复)的二次确认待定态:0=无,其余=动作编码。
@@ -1050,6 +1052,14 @@ fn in_rect(x: f32, y: f32, r: CGRect) -> bool {
         && y <= r.origin.y + r.size.height
 }
 
+/// 离上一次点确认类按钮不到 0.8 秒:是双击或连点,提示都还没看见,不能当成确认(否则双击一下就把存档连备份全删了)。
+fn confirm_too_soon() -> bool {
+    let now = std::time::Instant::now();
+    CONFIRM_AT
+        .with(|c| c.replace(Some(now)))
+        .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(800))
+}
+
 pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
     if !is_open() {
         return false;
@@ -1096,6 +1106,7 @@ pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
         };
         // 二次确认类:第一次只提示,第二次才执行;点别的按钮则取消所有待确认。
         if matches!(action, Action::ResetLocalSave) {
+            let too_soon = confirm_too_soon();
             if !PENDING_RESET.with(|c| c.get()) {
                 PENDING_RESET.with(|c| c.set(true));
                 PENDING_DEV.with(|c| c.set(0));
@@ -1106,8 +1117,12 @@ pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
                 rebuild(env);
                 return true;
             }
+            if too_soon {
+                return true;
+            }
             PENDING_RESET.with(|c| c.set(false)); // 已确认,下面真删
         } else if let Some((code, prompt)) = dev_confirm(env, action) {
+            let too_soon = confirm_too_soon();
             // [扫描修 2026-09-15] 开发工具里不可回退的动作(时间旅行、快照恢复)同样二次确认。
             if PENDING_DEV.with(|c| c.get()) != code {
                 PENDING_DEV.with(|c| c.set(code));
@@ -1116,6 +1131,9 @@ pub fn handle_touch(env: &mut Environment, gx: f32, gy: f32) -> bool {
                 log!("[MOLEMENU] 二次确认待定:{}", prompt);
                 set_toast(prompt);
                 rebuild(env);
+                return true;
+            }
+            if too_soon {
                 return true;
             }
             PENDING_DEV.with(|c| c.set(0)); // 已确认,下面真执行
