@@ -125,11 +125,22 @@ fn system_sized_canvas() -> bool {
 
 /// 手机、平板上画布比例与游戏逻辑比例相差在此以内仍然拉伸铺满,超出才等比居中加补边。
 /// [2026-10-24 真机反馈] iPhone Duo 开合只差约 2.3%,拉伸后肉眼几乎看不出,远比两条灰边顺眼(用户明确不要灰边)。
-const CANVAS_STRETCH_TOLERANCE: f32 = 0.03;
+/// 华为 Pura X Max 开合差 3.3%~3.4%,同样按拉伸处理,所以取 3.5%。
+const CANVAS_STRETCH_TOLERANCE: f32 = 0.035;
 
-/// 手机、平板铺屏模式:画布比例偏离逻辑比例而改为等比放置时(见 [Window::viewport]),present 给空出来的边做环境补边。
+/// 运行中重新排版(见 mole_reflow)要重新载入村庄,门槛比补边高:横画布差 6%、竖画布差 20% 以上才值得。
+/// 普通手机给导航栏、刘海让位最多差 5.6%,iPad 横竖切换差 7.4%(竖画布),都不触发。
+const REFLOW_MIN_GAIN_WIDE: f32 = 0.06;
+const REFLOW_MIN_GAIN_TALL: f32 = 0.20;
+
+/// 桌面全屏铺屏的同一个余量放得更宽:逻辑屏按整块屏幕算,刘海屏的 MacBook 全屏时可用区域会矮约 4%,照旧铺满;
+/// 只有 32:9 这类远超比例上限的屏幕才等比居中。
+const DESKTOP_STRETCH_TOLERANCE: f32 = 0.10;
+
+/// 铺屏模式:画布比例偏离逻辑比例而改为等比放置时(见 [Window::viewport]),present 给空出来的边做环境补边。
+/// 桌面窗口总是铺满、没有空边,只有 32:9 之类的屏幕全屏时才用得到。
 pub fn canvas_letterbox_active() -> bool {
-    system_sized_canvas() && custom_guest_size_active()
+    custom_guest_size_active()
 }
 
 /// [MoleWorld 智能分辨率] CLI `--logical-size=WxH` 显式指定的 guest portrait 逻辑屏(点,已归一
@@ -3422,7 +3433,8 @@ impl Window {
         // 仅【全屏/rotatable-fullscreen 且非定制尺寸】才落到下面的等比 letterbox(原生行为,不回归)。
         // ★以上只说桌面窗口。手机、平板的画布大小由系统决定:折叠屏开合、分屏、小窗、iPad 窗口、比 4:3 还方的内屏(逻辑屏
         //   夹在 4:3)都会让画布比例偏离逻辑比例,一律铺满就变形(近方形内屏纵向拉长一到两成,外屏启动后展开拉长约一倍)。
-        //   所以相差 3% 以内才铺满,再大就等比居中,空边由 present 用画面延伸补上(canvas_letterbox_active)。
+        //   所以相差 3.5% 以内才铺满,再大就等比居中,空边由 present 用画面延伸补上(canvas_letterbox_active)。
+        // ★桌面全屏也有同样的问题:32:9 的屏幕比例超过上限 2.4,铺满会横向拉长近一半,超过 10% 时同样等比居中。
         // [MoleWorld 智能分辨率]「4:3 完美模式」--ambient-fill(仅对非定制尺寸=原生 4:3 生效):强制
         // 走下面的等比 letterbox(不 free-stretch),这样窗口/全屏下 4:3 都居中不变形、露出 letterbox
         // 空白供 present 做环境补边。定制尺寸(--fill-screen)永不 ambient(它本就铺满无空白)。
@@ -3430,10 +3442,11 @@ impl Window {
         let screen_aspect = screen_width as f32 / screen_height as f32;
         let custom = custom_guest_size_active();
         let ambient = ambient_fill_active() && !custom;
+        let off = (screen_aspect / app_aspect - 1.0).abs();
         let free_stretch = if system_sized_canvas() {
-            custom && (screen_aspect / app_aspect - 1.0).abs() <= CANVAS_STRETCH_TOLERANCE
+            custom && off <= CANVAS_STRETCH_TOLERANCE
         } else {
-            custom || !self.fullscreen
+            !self.fullscreen || (custom && off <= DESKTOP_STRETCH_TOLERANCE)
         };
         if free_stretch && !ambient {
             return (0, 0, screen_width, screen_height);
