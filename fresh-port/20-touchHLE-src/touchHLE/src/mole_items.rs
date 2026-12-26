@@ -1971,6 +1971,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "NewStyleStoreItemsView" => sel == "loadObjectsDataByType:",
         "AvatarLayer" => sel == "checkRequiredID:",
         "GameData" => sel == "onlineTimer" || sel == "loginTimesCounter",
+        "GameSettings" => sel == "allowNotification:",
         // [复核修 2026-09-15] R5-3:startGame → startGame:(startGame 自己转调 startGame:,另有入口直发 startGame:1)。
         "GameManager" => sel == "startGame:",
         "UserVIPInfoData" => matches!(
@@ -2011,6 +2012,17 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
             }
         }
         "GameData" if sel == "onlineTimer" || sel == "loginTimesCounter" => stats_getter(env, sel),
+        // 失活回调在 0x1080c 检查第 3 类通知，随后会经 Quest 提前建出村庄。
+        // 离线首次进村前没有任务需要提醒，先别让旧尺寸的村庄挡住标题页重排。
+        // 只跳过这一次查询，不改通知设置。进过村后即使返回标题也照原版处理。
+        "GameSettings" if sel == "allowNotification:"
+            && env.cpu.regs()[2] == 3
+            && !env.options.network_access
+            && !side().village_entered =>
+        {
+            env.cpu.regs_mut()[0] = 0;
+            Some(true)
+        }
         "GameManager" if sel == "startGame:" => {
             if !env.options.network_access {
                 on_enter_village(env);

@@ -74,7 +74,7 @@
         <activity
             android:name="org.touchhle.android.MainActivity"
             android:alwaysRetainTaskState="true"
-            android:configChanges="mcc|mnc|locale|layoutDirection|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|density|uiMode|colorMode|fontScale|fontWeightAdjustment"
+            android:configChanges="mcc|mnc|locale|layoutDirection|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|density|uiMode|colorMode|fontScale|fontWeightAdjustment|grammaticalGender|assetsPaths"
             android:exported="true"
             android:launchMode="singleInstance"
             android:preferMinimalPostProcessing="true"
