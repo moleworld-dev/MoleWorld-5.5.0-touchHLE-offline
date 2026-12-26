@@ -237,14 +237,15 @@ public class MainActivity extends SDLActivity {
 
     /**
      * [2026-12-25] 平板的自由小窗、桌面模式:系统画的标题栏压在窗口最上面,全屏画面会伸到它底下,头像和金币只剩半截。
-     * 有标题栏时画面让到它下面;整屏、分屏没有标题栏,高度是 0。
+     * 安卓 15 从小窗切回全屏后仍可能报告旧标题栏高度。只在多窗口模式下让位。
      */
     private void stayBelowCaption() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || mLayout == null) {
             return;
         }
         mLayout.setOnApplyWindowInsetsListener((v, insets) -> {
-            v.setPadding(0, insets.getInsets(WindowInsets.Type.captionBar()).top, 0, 0);
+            int top = isInMultiWindowMode() ? insets.getInsets(WindowInsets.Type.captionBar()).top : 0;
+            v.setPadding(0, top, 0, 0);
             return v.onApplyWindowInsets(insets);
         });
     }
