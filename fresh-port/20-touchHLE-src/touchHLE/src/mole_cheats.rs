@@ -1662,29 +1662,8 @@ fn save_island_fragments(env: &mut Environment) -> Option<String> {
 /// [2026-09-24 第四轮 K10 I5-03/I5-2/I4-01] 原版与离线都来自咖啡任务 16/17(离线任务链已复活,见 island_cafe_restore_and_offer),
 ///   领奖时经 addNewObject2Map:gift: 0x25c5b4 进 mapFragments_,本函数照常恢复。
 fn load_island_fragments(env: &mut Environment) {
-    let path = island_data_path(env, "island_fragments.dat");
-    if path == nil {
-        return;
-    }
-    let unarch_cls = env.objc.get_known_class("NSKeyedUnarchiver", &mut env.mem);
-    if unarch_cls == nil {
-        return;
-    }
-    let unarch_s = env
-        .objc
-        .register_host_selector("unarchiveObjectWithFile:".to_string(), &mut env.mem);
-    let loaded: id = msg_send(env, (unarch_cls, unarch_s, path));
-    if loaded == nil {
-        // [深扫修 2026-09-11] #7 区分无档/坏档(坏档隔离或禁止覆盖)。
-        island_note_load_failure(env, path, ISLAND_FILE_FRAGMENTS, "island_fragments.dat");
-        return;
-    }
-    island_note_load_ok(ISLAND_FILE_FRAGMENTS);
-    let cnt_s = env
-        .objc
-        .register_host_selector("count".to_string(), &mut env.mem);
-    let n: crate::mem::GuestUSize = msg_send(env, (loaded, cnt_s));
-    if n == 0 {
+    let entries = island_read_list(env, "island_fragments.dat", ISLAND_FILE_FRAGMENTS, "NSNumber");
+    if entries.is_empty() {
         return;
     }
     let nsd_cls = env.objc.get_known_class("NewSceneData", &mut env.mem);
@@ -1705,9 +1684,6 @@ fn load_island_fragments(env: &mut Environment) {
     if frags == nil {
         return;
     }
-    let oai = env
-        .objc
-        .register_host_selector("objectAtIndex:".to_string(), &mut env.mem);
     let has_s = env
         .objc
         .register_host_selector("containsObject:".to_string(), &mut env.mem);
@@ -1715,11 +1691,7 @@ fn load_island_fragments(env: &mut Environment) {
         .objc
         .register_host_selector("addObject:".to_string(), &mut env.mem);
     let mut restored = 0i32;
-    for i in 0..n {
-        let num: id = msg_send(env, (loaded, oai, i));
-        if num == nil {
-            continue;
-        }
+    for num in entries {
         let dup: bool = msg_send(env, (frags, has_s, num));
         if !dup {
             let _: () = msg_send(env, (frags, add_s, num));
@@ -1845,7 +1817,7 @@ fn cafe_ordered_pick(taken: &[i32]) -> Vec<i32> {
 /// 读活表里的任务号:已接/待领奖是字典(notifyQuestId),已完成是 NSNumber。
 fn cafe_live_ids(env: &mut Environment, arr: id, dict_elems: bool) -> Vec<i32> {
     let mut out = Vec::new();
-    for o in cafe_array_items(env, arr) {
+    for o in island_array_items(env, arr) {
         let q = if dict_elems {
             cafe_entry_id(env, o)
         } else {
@@ -1859,7 +1831,7 @@ fn cafe_live_ids(env: &mut Environment, arr: id, dict_elems: bool) -> Vec<i32> {
 }
 
 /// NSArray 的全部元素;不是数组(含 nil)返回空。
-fn cafe_array_items(env: &mut Environment, arr: id) -> Vec<id> {
+fn island_array_items(env: &mut Environment, arr: id) -> Vec<id> {
     if arr == nil || !crate::mole_items::is_kind_of(env, arr, "NSArray") {
         return Vec::new();
     }
@@ -1951,14 +1923,12 @@ fn island_cafe_restore_and_offer(env: &mut Environment) {
     // 当天任务池的日期与位图:只信档里的(无档/坏档 = 0 → 按今天重新选,见下半段)。
     let mut offer_day = 0u32;
     let mut offer_mask = 0u32;
-    if root != nil && !crate::mole_items::is_kind_of(env, root, "NSDictionary") {
-        log!("[MOLECHEAT] island: island_cafe.dat 根对象不是字典,按无档处理(不动内存里的咖啡任务表)");
-    } else if root != nil {
+    if root != nil {
         let now = now_cf_secs().max(0.0);
         let dv = cafe_dict_get(env, root, "day");
         offer_day = cafe_int(env, dv).filter(|&v| v > 0).map_or(0, |v| v as u32);
         let offered = cafe_dict_get(env, root, "offered");
-        for o in cafe_array_items(env, offered) {
+        for o in island_array_items(env, offered) {
             if let Some(q) = cafe_int(env, o) {
                 if (1..=CAFE_QUEST_MAX_ID).contains(&q) {
                     offer_mask |= 1u32 << q;
@@ -1980,7 +1950,7 @@ fn island_cafe_restore_and_offer(env: &mut Environment) {
         // 已完成
         let mut fin_ids: Vec<i32> = Vec::new();
         let fin_arr = cafe_dict_get(env, root, "finished");
-        for o in cafe_array_items(env, fin_arr) {
+        for o in island_array_items(env, fin_arr) {
             if let Some(q) = cafe_int(env, o) {
                 if (1..=CAFE_QUEST_MAX_ID).contains(&q) && !fin_ids.contains(&q) {
                     fin_ids.push(q);
@@ -1991,7 +1961,7 @@ fn island_cafe_restore_and_offer(env: &mut Environment) {
         let mut unr_entries: Vec<(i32, Vec<i32>)> = Vec::new();
         let mut dropped = 0u32;
         let unr_arr = cafe_dict_get(env, root, "unreward");
-        for o in cafe_array_items(env, unr_arr) {
+        for o in island_array_items(env, unr_arr) {
             let Some(q) = cafe_entry_id(env, o) else {
                 dropped += 1;
                 continue;
@@ -2001,7 +1971,7 @@ fn island_cafe_restore_and_offer(env: &mut Environment) {
                 continue;
             }
             let list = cafe_dict_get(env, o, "unrewardObjectsListArr");
-            let items = cafe_array_items(env, list);
+            let items = island_array_items(env, list);
             let mut objs: Vec<i32> = Vec::with_capacity(items.len());
             for it in items {
                 if let Some(v) = cafe_int(env, it) {
@@ -2021,7 +1991,7 @@ fn island_cafe_restore_and_offer(env: &mut Environment) {
         let mut acc_entries: Vec<(i32, i32)> = Vec::new();
         let mut clamped = 0u32;
         let acc_arr = cafe_dict_get(env, root, "accepted");
-        for o in cafe_array_items(env, acc_arr) {
+        for o in island_array_items(env, acc_arr) {
             let Some(q) = cafe_entry_id(env, o) else {
                 dropped += 1;
                 continue;
@@ -2289,7 +2259,7 @@ fn island_cafe_ff(env: &mut Environment, secs: f64) {
         return;
     }
     let acc_arr = cafe_dict_get(env, root, "accepted");
-    let items = cafe_array_items(env, acc_arr);
+    let items = island_array_items(env, acc_arr);
     if items.is_empty() {
         return;
     }
@@ -3295,10 +3265,6 @@ fn island_misc_restore(env: &mut Environment) {
     }
     let dict_cls = env.objc.get_known_class("NSDictionary", &mut env.mem);
     let num_cls = env.objc.get_known_class("NSNumber", &mut env.mem);
-    if !island_misc_is_kind(env, root, dict_cls) {
-        log!("[MOLECHEAT] island: island_misc.dat 根对象不是字典,忽略(下次落盘按当前进度重写)");
-        return;
-    }
     let ofk = island_sel(env, "objectForKey:");
     let cnt_s = island_sel(env, "count");
     let oai_s = island_sel(env, "objectAtIndex:");
@@ -3830,7 +3796,6 @@ fn island_shelltree_load(env: &mut Environment) {
         return; // 无档(或坏档已由 island_sidecar_load 隔离/保护):按新树处理
     }
     let Some((mut bc, mut gv)) = island_shelltree_read(env, root) else {
-        log!("[MOLECHEAT] island: island_shelltree.dat 根对象不是字典,按无档处理(下次落盘覆盖)");
         return;
     };
     let now = now_cf_secs();
@@ -4413,32 +4378,18 @@ fn save_island_ships(env: &mut Environment) -> Option<String> {
 /// [审计修 2026-09-11] 读回 island_ships.dat,在建筑实例化(loadNewScene: → loadMapFromData:forNPC:)之前回填到
 /// [NewSceneData mapData] 里的同一批 TMMapData 对象上(setMapData: 是浅 mutableCopy,对象同源,直接发 setter 即生效)。
 fn load_island_ships(env: &mut Environment) {
-    let path = island_data_path(env, "island_ships.dat");
-    if path == nil {
+    let entries = island_read_list(env, "island_ships.dat", ISLAND_FILE_SHIPS, "NSDictionary");
+    if entries.is_empty() {
         return;
     }
-    let unarch_cls = env.objc.get_known_class("NSKeyedUnarchiver", &mut env.mem);
-    let unarch_s = island_sel(env, "unarchiveObjectWithFile:");
-    let arr: id = msg_send(env, (unarch_cls, unarch_s, path));
-    if arr == nil {
-        // [深扫修 2026-09-11] #7 区分无档/坏档(坏档隔离或禁止覆盖)。
-        island_note_load_failure(env, path, ISLAND_FILE_SHIPS, "island_ships.dat");
-        return;
-    }
-    island_note_load_ok(ISLAND_FILE_SHIPS);
     let cnt = island_sel(env, "count");
     let oai = island_sel(env, "objectAtIndex:");
     let ofk = island_sel(env, "objectForKey:");
     let iv = island_sel(env, "intValue");
     let oid_s = island_sel(env, "objectId");
     let objs = island_all_objects(env);
-    let n: crate::mem::GuestUSize = msg_send(env, (arr, cnt));
     let mut restored = 0;
-    for i in 0..n {
-        let entry: id = msg_send(env, (arr, oai, i));
-        if entry == nil {
-            continue;
-        }
+    for entry in entries {
         // [扫描修 2026-09-15] F10-7 键名固定 → get_static_str(以前每次进岛每船 3-4 个 +1 串从不释放)。
         let get = |env: &mut Environment, key: &'static str| -> Option<i32> {
             let k = crate::frameworks::foundation::ns_string::get_static_str(env, key);
@@ -5048,13 +4999,27 @@ fn island_resend_quest4_action(env: &mut Environment) {
 /// [扫描修 2026-09-15] F10-6 以前每次落盘打 5 行(节拍 1 行 + 四个 save_* 各 1 行),建岛期间 1.5s 一组持续刷屏。
 ///   现在四个 save_* 只返回摘要,这里汇总成【一行】log!:`island: <reason> → 存盘 island_userinfo.dat(..) / 存盘 island_map.dat(..) / …`。
 ///   每个实际写入的文件名仍以「存盘 island_xxx.dat」原样出现(无头测试依赖该关键字);没写的文件不出现(与以前一致)。
-/// [2026-09-24 第四轮骨架] 通用岛侧档读档:Documents/<fname> 走 NSKeyedUnarchiver unarchiveObjectWithFile:。
-///   · 文件不存在 → 清保护位,返回 nil(正常无档,调用方按默认值处理);
-///   · 文件存在但解档为 nil → island_note_load_failure(改名隔离成 .corrupt;隔离失败则保持保护位、本会话不覆盖);
-///   · 成功 → 清保护位,返回根对象(解档器返回的是自动释放对象,调用方要长期持有就自己 retain 或拷贝)。
-///   与 island_map/userinfo/ships/fragments 四份老档同一口径。
-#[allow(dead_code)]
+/// 岛上的仓库、咖啡馆、贝壳树和杂项都是字典。兼容层能对错误容器返回空结果，
+/// 不能据此认定读档成功，否则下一次自动保存会覆盖原件。
 fn island_sidecar_load(env: &mut Environment, fname: &str, bit: u32) -> id {
+    island_read_root(env, fname, bit, "NSDictionary")
+}
+
+/// 船档和碎片档的外层都是数组，元素类型不同。混入异类时先保留原件，
+/// 再恢复可用记录。隔离失败时沿用原有的禁止覆盖流程。
+fn island_read_list(env: &mut Environment, fname: &str, bit: u32, item_class: &str) -> Vec<id> {
+    let root = island_read_root(env, fname, bit, "NSArray");
+    let mut entries = island_array_items(env, root);
+    let original = entries.len();
+    entries.retain(|&obj| crate::mole_items::is_kind_of(env, obj, item_class));
+    if entries.len() != original {
+        let path = island_data_path(env, fname);
+        island_note_load_failure(env, path, bit, fname);
+    }
+    entries
+}
+
+fn island_read_root(env: &mut Environment, fname: &str, bit: u32, class: &str) -> id {
     let path = island_data_path(env, fname);
     if path == nil {
         return nil;
@@ -5065,7 +5030,7 @@ fn island_sidecar_load(env: &mut Environment, fname: &str, bit: u32) -> id {
     }
     let s = island_sel(env, "unarchiveObjectWithFile:");
     let loaded: id = msg_send(env, (unarch_cls, s, path));
-    if loaded == nil {
+    if !crate::mole_items::is_kind_of(env, loaded, class) {
         island_note_load_failure(env, path, bit, fname);
         return nil;
     }
@@ -5921,11 +5886,6 @@ fn island_storage_inject(env: &mut Environment) {
     let root = island_sidecar_load(env, ISLAND_STORAGE_FILE, ISLAND_FILE_STORAGE);
     if root == nil {
         // 无档 = 从没存过;坏档 = island_sidecar_load 已改名隔离(隔离失败则保护位保持置位,落盘会被拦下)。
-        ISLAND_STORAGE_ARMED.store(true, O);
-        return;
-    }
-    if !island_storage_is_kind(env, root, "NSDictionary") {
-        log!("[MOLECHEAT] island: ⚠️ island_storage.dat 根对象不是字典 → 按无档处理(下次落盘会用当前内容覆盖)");
         ISLAND_STORAGE_ARMED.store(true, O);
         return;
     }
