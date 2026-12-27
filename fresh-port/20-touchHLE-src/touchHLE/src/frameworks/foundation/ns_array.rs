@@ -41,6 +41,12 @@ pub(super) struct ArrayHostObject {
 }
 impl HostObject for ArrayHostObject {}
 
+/// 在游戏帧的拦截点只读宿主数组，避免发送 count 消息重入游戏。
+pub(crate) fn host_array_len(env: &Environment, array: id) -> Option<usize> {
+    let host = env.objc.get_host_object(array)?;
+    Some(host.as_any().downcast_ref::<ArrayHostObject>()?.array.len())
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);

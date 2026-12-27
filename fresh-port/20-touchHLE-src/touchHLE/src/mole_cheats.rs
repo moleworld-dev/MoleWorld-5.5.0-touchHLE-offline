@@ -8429,6 +8429,9 @@ fn wants_impl<const EVER: bool>(class: &str, sel: &str) -> bool {
         || (gate(|| NO_COOLDOWN.load(O)) && sel == "callAnimalSchedule:")
         // [2026-09-24 第五轮补挖 M-M3-2] 冷却归零的两条帧内前置臂(GameRoomState / OutputHanlder innerupdate:),开关关着时零成本。
         || (gate(|| NO_COOLDOWN.load(O)) && sel == "innerupdate:")
+        || (sel == "checkIsSailingAlready"
+            && class == "DiscoveryShip"
+            && gate(|| ON_ISLAND.load(O)))
         // [2026-09-24 第四轮 K13 I4-04] 探险船三段时长:(DiscoveryShip, checkIsFixShipFinished/checkIsDiscoverFinished) 前置改 ivar
         //   (DiscoveryShip 不进 CLASSES;臂里还要求 ON_ISLAND)。
         || (gate(|| NO_COOLDOWN.load(O) || INSTANT_BUILD.load(O))
@@ -14242,6 +14245,28 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
     {
         ret_double(env, 0.0);
         return true;
+    }
+    // 主村出航时间为 0 时，原版 0x36104c 对修好的船直接放行，跳过了 0x3610c6 的领奖旗判断。
+    // 恢复旧岛档时船上可能仍有奖品，舵盘会盖住宝箱。只认 0x361844 按航线和人数匹配后的
+    // 实际奖品列表，空旗不能挡住出航。领完即走原方法，不改出航时间或冷却。
+    if sel == "checkIsSailingAlready"
+        && class == "DiscoveryShip"
+        && ON_ISLAND.load(O)
+        && !env.options.network_access
+    {
+        let ship = env.cpu.regs()[0];
+        if peek_ivar(env, ship, 0xb07c54) == Some(0) // lastSailingTime
+            && peek_ivar(env, ship, 0xb07c68) == Some(2) // shipState
+            && matches!(peek_ivar(env, ship, 0xb07c14), Some(flag) if flag != 0)
+            && peek_ivar(env, ship, 0xb07c6c) // showGiftsList_
+                .and_then(|p| {
+                    crate::frameworks::foundation::ns_array::host_array_len(env, id::from_bits(p))
+                })
+                .is_some_and(|count| count > 0)
+        {
+            env.cpu.regs_mut()[0] = 0;
+            return true;
+        }
     }
     // [2026-09-24 第四轮 K13 I4-04] 探险船三段时长(修船 5h / 出海 3h / 冷却 12h)接入「建筑瞬完成」「冷却归零」。
     //   根因:三段时长不是选择子,是 DiscoveryShip 自己的 ivar(u32):-[DiscoveryShip initWithTile:sprite:size:data:] 非 VIP 分支
