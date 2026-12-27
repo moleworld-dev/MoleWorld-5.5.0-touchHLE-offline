@@ -4471,7 +4471,7 @@ fn load_island_ships(env: &mut Environment) {
 /// [审计修 2026-09-11] 兜底唯一会永久卡死的船状态组合:isSailing=1 且 beginDiscoverTime≤0 且
 /// (searchMapId<1 或 onBoardMoleNum≤0)。此时 checkIsDiscoverFinished 恒 NO、也没有 innerUpdate 去清 isSailing,
 /// processTouched 在 isSailing≠0 时直接返回 → 每次读档船都点不动(取证 0x361f6a-0x361f96 / 0x361620)。
-fn fix_stuck_ships(env: &mut Environment) {
+fn fix_stuck_ships(env: &mut Environment, nsd: id) {
     for (obj, cname) in island_all_objects(env) {
         if cname != "TMMapDataShip" {
             continue;
@@ -4494,8 +4494,7 @@ fn fix_stuck_ships(env: &mut Environment) {
         //   getSailGifts@0x361ad0 之后,它入口就要求 onBoardMoleNum≥1(0x361b04)且 searchMapId∈801..=804(0x361b18 subw #0x321/
         //   cmp #3),并把 isSailing/beginDiscoverTime 清 0(0x361d4e/0x361d58);两字段一直保留到礼物领完才由
         //   minusGiftOfShowGiftsList:(0x36357c/0x363592)清 0。所以「礼物非空 + 航线/人数非法」原版不可达,只来自档不一致。
-        //   上界取 804 与 onButtonDiscoverSelected 0x36231e `cmp #3` 一致(收得比原版严会误伤)。只做范围校验,
-        //   不发 getDiscoveryRewardsListWithMapId: 逐项比对(多一次 guest 消息换一点精度不值,范围已挡住已知触发路径)。
+        //   上界取 804 与 onButtonDiscoverSelected 0x36231e `cmp #3` 一致(收得比原版严会误伤)。范围内仍需核对是否有可领取的奖品。
         //   复位 = 礼物领完后的原版终态:showGiftsList 给空 NSMutableArray(不传 nil,免得 initWithMapData:type: 0x360b84
         //   「二次读为 nil」的异常分支可达;setShowGiftsList: 走 _objc_setProperty 自带 retain,新建的 +1 用后 release)、
         //   searchMapId/onBoardMoleNum 置 0、isSailing 置 NO,beginDiscoverTime 也置 0(getSailGifts 本就清它;若残留 >0,
@@ -4511,7 +4510,32 @@ fn fix_stuck_ships(env: &mut Environment) {
             } else {
                 0
             };
-            if gn > 0 && (!(801..=804).contains(&smid) || !(1..=4).contains(&onb)) {
+            let invalid_route = !(801..=804).contains(&smid) || !(1..=4).contains(&onb);
+            // 航线和人数正常也可能只有失效的奖品编号。复用原版 0x3618f2 查的奖励表，
+            // 仅在读档时检查。表尚不可用时保留进度，有任一匹配也交给游戏照常领取。
+            let unmatched = if gn > 0 && !invalid_route && sailing == 0 && begin == 0.0 {
+                let lookup = island_sel(env, "getDiscoveryRewardsListWithMapId:sailMoleNum:");
+                let row: id = msg_send(env, (nsd, lookup, smid, onb));
+                let rid = island_sel(env, "rewardObjId");
+                let allowed: std::collections::HashSet<i32> = island_array_items(env, row)
+                    .into_iter()
+                    .map(|reward| -> i32 { msg_send(env, (reward, rid)) })
+                    .collect();
+                !allowed.is_empty() && !island_array_items(env, gifts).into_iter().any(|gift| {
+                    let value: i32 = msg_send(env, (gift, rid));
+                    allowed.contains(&value)
+                })
+            } else {
+                false
+            };
+            if gn > 0 && (invalid_route || unmatched) {
+                if unmatched {
+                    // 原件含有不可用编号，保留船和咖啡馆的完整旧档。隔离失败时沿用禁止覆盖保护。
+                    let path = island_data_path(env, "island_ships.dat");
+                    if path != nil {
+                        island_note_load_failure(env, path, ISLAND_FILE_SHIPS, "island_ships.dat");
+                    }
+                }
                 let empty = island_alloc_init(env, "NSMutableArray");
                 if empty != nil {
                     let ssg = island_sel(env, "setShowGiftsList:");
@@ -6776,7 +6800,7 @@ fn build_default_island_mapdata(env: &mut Environment) -> bool {
         inject_sandgarden_fragments(env, nsd); // [2026-09-16] 再兜底沙原碎片:老档补齐 4 块,其余只补任务 81/83 已完成却缺的 31005/31007(去重)
         migrate_island_timestamps(env); // [审计修] unix 纪元残留 → CFAbsoluteTime
         load_island_ships(env); // [审计修] 船 shipState/待领奖品、咖啡馆 isNew(不在 NSCoding 里)
-        fix_stuck_ships(env); // [审计修] 唯一会永久卡死的船状态组合兜底
+        fix_stuck_ships(env, nsd);
         restore_seqid_cursor(env); // [P3-a] 抬 seqId 游标到已存最大,防新放置撞号
         island_after_layout_ready(env); // [2026-09-24 第四轮骨架] 布局就绪挂钩(读档岛)
         return true;
