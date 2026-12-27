@@ -1965,7 +1965,16 @@ impl Window {
                 } => {
                     self.mouse_drag = None;
                     // [2026-10-05 第九轮 R9-B8] 触屏起拖状态同理清掉:之后仍按着的手指移动/抬起按原样下发。
-                    self.touch_drag.clear();
+                    // 失焦后仍可能先移动、再被系统取消。把暂存位移放回原本的位置，
+                    // 后续的真实移动会按正常规则与它合并，不能等到取消时再补旧坐标。
+                    let pending: HashMap<_, _> = self.touch_drag.drain()
+                        .filter_map(|(id, drag)| {
+                            drag.last.filter(|_| !drag.broke).map(|p| (FingerId::Touch(id), p))
+                        })
+                        .collect();
+                    if !pending.is_empty() {
+                        self.event_queue.push_back(Event::TouchesMove(pending));
+                    }
                     // [2026-12-24 第二十轮] 安卓:划掉应用前先尽快存一次档,见 request_local_save_soon。
                     #[cfg(target_os = "android")]
                     crate::mole_items::request_local_save_soon();
@@ -2588,7 +2597,7 @@ impl Window {
     /// 起拖阈值、但有位移被阈值压住的手指(触屏手指与鼠标左键)最后一个被压住的点,并清掉这条记录(不再重复补发)。
     /// 调用方在发取消之前先把它们作为一次移动交给游戏,游戏看到的是原版的「按下 → 移动 → 取消」,与 FingerUp 系统取消
     /// 分支(a67f2ec)一致:列表格子上稍挪一下就被取消,-[CCTableView ccTouchEnded:]@0x91da0 见 touchMoved_ 已置位,
-    /// 不再当成点了这一格(仓库取出物品、待领取直接领取等)。已越过阈值的手指游戏早已收到真实移动,不在此列;
+    /// 不再当成点了这一格(仓库取出物品、待领取直接领取等)。已经交付的移动不重复补发;
     /// 零位移的不补,原地被取消照原版当点击。切后台要在 discard_pending_input 清掉起拖状态之前取。
     pub fn take_slop_suppressed_points(&mut self) -> HashMap<FingerId, Coords> {
         let mut out = HashMap::new();
@@ -2604,6 +2613,26 @@ impl Window {
                 if let Some(last) = drag.last.take() {
                     out.insert(FingerId::Mouse, last);
                 }
+            }
+        }
+        // 挂起会抢在队列中的真实移动或取消前补发的移动之前。由后向前取每根手指
+        // 最后一个还没交给游戏的点。遇到新按下就舍弃它之后的移动，不能串到旧触点上。
+        // 调用方只把已按下且仍被游戏跟踪的触点交回去。
+        for event in self.event_queue.iter().rev() {
+            match event {
+                Event::TouchesMove(points) => {
+                    for (&finger, &point) in points {
+                        if matches!(finger, FingerId::Touch(_)) {
+                            out.entry(finger).or_insert(point);
+                        }
+                    }
+                }
+                Event::TouchesDown(points) => {
+                    for finger in points.keys() {
+                        out.remove(finger);
+                    }
+                }
+                _ => {}
             }
         }
         out

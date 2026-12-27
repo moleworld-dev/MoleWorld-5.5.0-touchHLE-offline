@@ -1310,6 +1310,13 @@ fn load_island_map(env: &mut Environment) -> bool {
         island_note_load_failure(env, path, ISLAND_FILE_MAP, "island_map.dat");
         return false;
     }
+    // 旧档可能把布局写成数组。数组也有 count，且兼容层会将字典查询当作空结果，
+    // 进岛后第一次自动保存就会用空船表覆盖原进度。先保护原档，再交给默认岛流程。
+    if !crate::mole_items::is_kind_of(env, loaded, "NSDictionary") {
+        log!("[MOLECHEAT] island: island_map.dat 布局根对象不是字典，按坏档处理");
+        island_note_load_failure(env, path, ISLAND_FILE_MAP, "island_map.dat");
+        return false;
+    }
     island_note_load_ok(ISLAND_FILE_MAP);
     let count_s = env
         .objc
@@ -1343,6 +1350,51 @@ fn load_island_map(env: &mut Environment) -> bool {
         .register_host_selector("setMapData:".to_string(), &mut env.mem);
     let _: () = msg_send(env, (nsd, set_s, loaded));
     log!("[MOLECHEAT] island: 读到持久化布局 island_map.dat(count={}),跳过默认岛", cnt);
+    true
+}
+
+/// 只有布局缺失、船或贝壳树旧档仍留在原位时才需要备份。默认岛首次写出布局后，
+/// 下次进岛会解除本次保留，按新布局改写旧档。先留一份原件，原路径仍供旧岛恢复使用。
+fn backup_unpaired_island_files(env: &mut Environment, map_path: id) -> bool {
+    use crate::fs::GuestPath;
+    let held = ISLAND_HOLD_BITS.load(O) & (ISLAND_FILE_SHIPS | ISLAND_FILE_SHELLTREE);
+    if held == 0 || guest_file_exists(env, map_path) {
+        return true;
+    }
+    for (bit, name) in [(ISLAND_FILE_SHIPS, "island_ships.dat"), (ISLAND_FILE_SHELLTREE, SHELLTREE_FILE)] {
+        if held & bit == 0 {
+            continue;
+        }
+        let path = island_data_path(env, name);
+        if path == nil {
+            return false;
+        }
+        let src = crate::frameworks::foundation::ns_string::to_rust_string(env, path).into_owned();
+        let src_path = GuestPath::new(&src);
+        if !env.fs.exists(src_path) {
+            continue;
+        }
+        let Ok(bytes) = env.fs.read(src_path) else {
+            return false;
+        };
+        // 布局写盘失败后的重试可以复用相同副本。已有备份内容不同就另存，绝不覆盖。
+        for n in 0u32.. {
+            let dst = format!("{}.orphan-{}", src, n);
+            let dest = GuestPath::new(&dst);
+            if env.fs.exists(dest) {
+                if env.fs.read(dest).as_ref() == Ok(&bytes) {
+                    break;
+                }
+                continue;
+            }
+            if env.fs.write_atomic(dest, &bytes).is_err() || env.fs.read(dest).as_ref() != Ok(&bytes) {
+                log!("[MOLECHEAT] island: {} 旧档备份失败，暂缓写入默认岛布局", name);
+                return false;
+            }
+            log!("[MOLECHEAT] island: 已保留原档 {}.orphan-{}", name, n);
+            break;
+        }
+    }
     true
 }
 
@@ -1402,7 +1454,7 @@ fn save_island_map(env: &mut Environment) -> Option<String> {
     let write_s = env
         .objc
         .register_host_selector("writeToFile:atomically:".to_string(), &mut env.mem);
-    let ok: bool = msg_send(env, (data, write_s, path, true));
+    let ok: bool = backup_unpaired_island_files(env, path) && msg_send(env, (data, write_s, path, true));
     if ok {
         log_dbg!("[MOLECHEAT] island: 存盘 island_map.dat(count={} ok={})", cnt, ok);
     } else {
