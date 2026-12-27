@@ -1310,6 +1310,13 @@ fn load_island_map(env: &mut Environment) -> bool {
         island_note_load_failure(env, path, ISLAND_FILE_MAP, "island_map.dat");
         return false;
     }
+    // 旧档可能把布局写成数组。数组也有 count，且兼容层会将字典查询当作空结果，
+    // 进岛后第一次自动保存就会用空船表覆盖原进度。先保护原档，再交给默认岛流程。
+    if !crate::mole_items::is_kind_of(env, loaded, "NSDictionary") {
+        log!("[MOLECHEAT] island: island_map.dat 布局根对象不是字典，按坏档处理");
+        island_note_load_failure(env, path, ISLAND_FILE_MAP, "island_map.dat");
+        return false;
+    }
     island_note_load_ok(ISLAND_FILE_MAP);
     let count_s = env
         .objc
