@@ -380,7 +380,10 @@ SDL_HideHomeIndicatorHintChanged(void *userdata, const char *name, const char *o
 
 - (void)keyboardWillHide:(NSNotification *)notification
 {
-    if (!showingKeyboard && !rotatingOrientation) {
+    /* 接上实体键盘时，系统会隐藏屏幕键盘，但输入框仍在编辑。
+     * 此时停止文字输入会让首个退格和后续字母丢失。结束编辑仍走 hideKeyboard。 */
+    const BOOL hardwareEditing = SDL_HasGCKeyboard() && textField.isFirstResponder;
+    if (!showingKeyboard && !rotatingOrientation && !hardwareEditing) {
         SDL_StopTextInput();
     }
     [self setKeyboardHeight:0];
