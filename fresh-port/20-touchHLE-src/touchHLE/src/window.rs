@@ -1090,6 +1090,8 @@ pub struct Window {
     mouse_drag: Option<MouseDragState>,
     /// [2026-10-05 第九轮 R9-B8] 触屏各手指(SDL 手指号)本次按下的起拖状态。见 touch_drag_slop。
     touch_drag: HashMap<i64, MouseDragState>,
+    // 挂起会抢在普通触摸队列前面。失焦或系统取消已取走的小位移，在交付前仍属于这次触摸。
+    interrupted_moves: HashMap<FingerId, Coords>,
     /// [扫描修 2026-09-15] F12-3:上一次发出的窗口最小化状态,用来给 WindowMinimized/WindowRestored 去重。
     window_minimized: bool,
     /// Whether or not we are on the "main" environment stack (rather than
@@ -1431,6 +1433,7 @@ impl Window {
             mouse_left_down: false,
             mouse_drag: None,
             touch_drag: HashMap::new(),
+            interrupted_moves: HashMap::new(),
             window_minimized: false,
             on_main_stack: true,
         };
@@ -1940,7 +1943,11 @@ impl Window {
                 } => {
                     self.mouse_drag = None;
                     // [2026-10-05 第九轮 R9-B8] 触屏起拖状态同理清掉:之后仍按着的手指移动/抬起按原样下发。
-                    self.touch_drag.clear();
+                    for (id, drag) in self.touch_drag.drain() {
+                        if let Some(last) = drag.last.filter(|_| !drag.broke) {
+                            self.interrupted_moves.insert(FingerId::Touch(id), last);
+                        }
+                    }
                     // [2026-12-24 第二十轮] 安卓:划掉应用前先尽快存一次档,见 request_local_save_soon。
                     #[cfg(target_os = "android")]
                     crate::mole_items::request_local_save_soon();
@@ -2343,11 +2350,12 @@ impl Window {
                                     // ——仓库物品被取出、种子被种下、礼物被送出(安卓边缘返回手势、防误触、来电等)。
                                     // 零位移的取消照原版处理。
                                     if let Some(drag) = self.touch_drag.remove(&id) {
-                                        if !drag.broke {
-                                            if let Some(last) = drag.last {
-                                                slop_prefix.insert(*finger, last);
-                                            }
+                                        if let Some(last) = drag.last.filter(|_| !drag.broke) {
+                                            self.interrupted_moves.insert(*finger, last);
                                         }
+                                    }
+                                    if let Some(&last) = self.interrupted_moves.get(finger) {
+                                        slop_prefix.insert(*finger, last);
                                     }
                                 }
                             }
@@ -2460,9 +2468,22 @@ impl Window {
     /// Pop an event from the queue (in FIFO order, except for high priority
     /// events)
     pub fn pop_event(&mut self) -> Option<Event> {
-        self.high_priority_event
-            .take()
-            .or_else(|| self.event_queue.pop_front())
+        if let Some(event) = self.high_priority_event.take() {
+            return Some(event);
+        }
+        let event = self.event_queue.pop_front()?;
+        // 已经交给游戏的移动不用再补。手指结束或编号被复用时也不能带到下一次点击。
+        if !self.interrupted_moves.is_empty() {
+            match &event {
+                Event::TouchesMove(m) | Event::TouchesCancel(m) | Event::TouchesUp(m) | Event::TouchesDown(m) => {
+                    for finger in m.keys() {
+                        self.interrupted_moves.remove(finger);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(event)
     }
 
     /// [补完 2026-09-15] 切后台挂起用:丢掉队列里已经翻译好、还没交给游戏的输入事件(触摸、文字输入、
@@ -2478,7 +2499,7 @@ impl Window {
     /// 不再当成点了这一格(仓库取出物品、待领取直接领取等)。已越过阈值的手指游戏早已收到真实移动,不在此列;
     /// 零位移的不补,原地被取消照原版当点击。切后台要在 discard_pending_input 清掉起拖状态之前取。
     pub fn take_slop_suppressed_points(&mut self) -> HashMap<FingerId, Coords> {
-        let mut out = HashMap::new();
+        let mut out = std::mem::take(&mut self.interrupted_moves);
         for (&id, drag) in self.touch_drag.iter_mut() {
             if !drag.broke {
                 if let Some(last) = drag.last.take() {
@@ -2520,6 +2541,7 @@ impl Window {
         self.mouse_drag = None;
         // [2026-10-05 第九轮 R9-B8] 触屏手指的起拖状态一并清掉(游戏里仍按着的手指由 cancel_tracked_touches 取消)。
         self.touch_drag.clear();
+        self.interrupted_moves.clear();
         self.dpad_state.left = false;
         self.dpad_state.right = false;
         self.dpad_state.up = false;
