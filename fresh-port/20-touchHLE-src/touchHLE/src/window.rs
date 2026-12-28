@@ -12,6 +12,8 @@
 //! window system interaction in general, because it is assumed only one window
 //! will be needed for the runtime of the app.
 
+mod motion;
+
 use crate::gles::present::present_frame;
 use crate::gles::{create_gles1_ctx_no_parent_stack, GLESContext, GLES};
 use crate::image::Image;
@@ -1078,6 +1080,8 @@ pub struct Window {
     sensor_ctx: sdl2::SensorSubsystem,
     /// 只在游戏要读加速度的时候打开,见 [Window::set_accelerometer_enabled]。
     accelerometer: Option<sdl2::sensor::Sensor>,
+    gyroscope: Option<sdl2::sensor::Sensor>,
+    tilt: motion::Tilt,
     virtual_cursor_last: Option<(f32, f32, bool, bool)>,
     virtual_cursor_last_unsticky: Option<(f32, f32, Instant)>,
     virtual_accelerometer_last: Option<(f32, f32, bool)>,
@@ -1424,6 +1428,8 @@ impl Window {
             stick_active: false,
             sensor_ctx,
             accelerometer: None,
+            gyroscope: None,
+            tilt: motion::Tilt::default(),
             virtual_cursor_last: None,
             virtual_cursor_last_unsticky: None,
             virtual_accelerometer_last: None,
@@ -2594,6 +2600,11 @@ impl Window {
 
         assert!(self.on_main_stack);
         let started = Instant::now();
+        // 后台仍在泵 SDL 事件。停掉硬件采样，回前台再按挂起前的需求重开。
+        let resume_motion = self.accelerometer.is_some();
+        if resume_motion {
+            self.set_accelerometer_enabled(false);
+        }
         let deadline = match end {
             SuspendEnd::Foreground => None,
             SuspendEnd::Timer(duration) => Some(started + duration),
@@ -2740,6 +2751,9 @@ impl Window {
             self.log_canvas_size_change();
         }
         dropped += self.discard_pending_input();
+        if resume_motion && matches!(outcome, SuspendOutcome::Resumed) {
+            self.set_accelerometer_enabled(true);
+        }
         self.enable_event_polling = true;
         // 让回来后的第一次 poll_for_events 不被 1/120s 的节流跳过。
         self.last_polled = Instant::now() - Duration::from_secs(1);
@@ -2781,24 +2795,36 @@ impl Window {
         log!("Warning: Controller disconnected: {}", controller.name());
     }
 
-    /// 打开或关掉设备的加速度计。真机上它也只在 `UIAccelerometer` 有代理时才工作;这个游戏只有黄金岛的
-    /// 「沙滩WC」小游戏用得到,一直开着就是每秒白采样几十次。
-    /// 必须在宿主主栈上调用(Environment::on_parent_stack_in_coroutine)。
+    /// 仅在“左左右右”设置 UIAccelerometer 代理期间采样。
+    /// 必须在宿主主栈上调用，包括从后台恢复时。
     pub fn set_accelerometer_enabled(&mut self, enabled: bool) {
         assert!(self.on_main_stack);
         if !enabled {
-            self.accelerometer = None; // SDL_SensorClose
+            self.gyroscope = None;
+            self.accelerometer = None;
+            self.tilt.reset();
             return;
         }
         if self.accelerometer.is_some() {
             return;
         }
-        let num_sensors = self.sensor_ctx.num_sensors().unwrap_or(0);
-        self.accelerometer = (0..num_sensors)
-            .filter_map(|sensor_idx| self.sensor_ctx.open(sensor_idx).ok())
-            .find(|sensor| sensor.sensor_type() == sdl2::sensor::SensorType::Accelerometer);
-        if let Some(ref accelerometer) = self.accelerometer {
-            log!("Accelerometer detected: {}.", accelerometer.name());
+        // 安卓枚举的是所有类型的传感器。先看类型，避免为无关设备创建事件队列。
+        use sdl2_sys::SDL_SensorType::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
+        let count = self.sensor_ctx.num_sensors().unwrap_or(0);
+        let open = |kind| {
+            (0..count)
+                .filter(|&i| unsafe { sdl2_sys::SDL_SensorGetDeviceType(i as i32) } == kind)
+                .find_map(|i| self.sensor_ctx.open(i).ok())
+        };
+        self.accelerometer = open(SDL_SENSOR_ACCEL);
+        if self.accelerometer.is_some() {
+            if cfg!(any(target_os = "ios", target_os = "android")) {
+                self.gyroscope = open(SDL_SENSOR_GYRO);
+            }
+            log!(
+                "[体感] 开始采样，陀螺仪{}",
+                if self.gyroscope.is_some() { "已启用" } else { "未启用，仅用加速度计" }
+            );
         }
     }
 
@@ -2836,18 +2862,19 @@ impl Window {
     pub fn get_acceleration(&self, options: &Options) -> (f32, f32, f32) {
         if self.controllers.is_empty() || !options.analog_stick_tilt_controls {
             if let Some(ref accelerometer) = self.accelerometer {
-                let data = accelerometer.get_data().unwrap();
-                let sdl2::sensor::SensorData::Accel(data) = data else {
-                    panic!();
+                use sdl2::sensor::SensorData;
+                // SDL 的加速度与 UIAcceleration 正负相反，单位是米每平方秒。
+                // 陀螺仪已经用机身弧度每秒表示，不要对它做同样的取反。
+                let accel = match accelerometer.get_data() {
+                    Ok(SensorData::Accel(a)) => Some(a.map(|v| -v / 9.80665)),
+                    _ => None,
                 };
-                let [x, y, z] = data;
-                // UIAcceleration reports acceleration towards gravity, but SDL2
-                // reports acceleration away from gravity.
-                let (x, y, z) = (-x, -y, -z);
-                // UIAcceleration reports acceleration in units of g-force, but
-                // SDL2 reports acceleration in units of m/s^2.
-                let gravity: f32 = 9.80665; // SDL_STANDARD_GRAVITY
-                let (x, y, z) = (x / gravity, y / gravity, z / gravity);
+                let gyro = match self.gyroscope.as_ref().map(|s| s.get_data()) {
+                    Some(Ok(SensorData::Gyro(w))) => Some(w),
+                    _ => None,
+                };
+                // 先在设备自然坐标融合，再按原来的机身方向一次性换轴。
+                let [x, y, z] = self.tilt.sample(Instant::now(), accel, gyro);
                 // [2026-10-06 第九轮 R9-B2] 自然横屏的安卓平板换算到 iPad 机身坐标(见 android_accel_to_ipad_body)。
                 #[cfg(target_os = "android")]
                 let (x, y) = {
