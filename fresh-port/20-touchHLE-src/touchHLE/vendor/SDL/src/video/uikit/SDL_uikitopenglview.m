@@ -114,6 +114,18 @@
         };
 
         /* Set the appropriate scale (for retina display support) */
+#if TARGET_OS_SIMULATOR
+        /* 摩尔庄园：软件渲染器将游戏画面放大到三倍屏的开销大于游戏绘制本身。
+         * 仅在手机模拟器两倍画布已容纳 768 像素短边时，交给系统完成末次放大。
+         * 保持整数倍率，使旋转前后 backing 尺寸与 layoutSubviews 的计算一致。 */
+        if (scale > 2.0 && MIN(frame.size.width, frame.size.height) >= 384.0 &&
+            UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+            const GLubyte *renderer = glGetString(GL_RENDERER);
+            if (renderer && SDL_strcmp((const char *)renderer, "Apple Software Renderer") == 0) {
+                scale = 2.0;
+            }
+        }
+#endif
         self.contentScaleFactor = scale;
 
         /* Create the color Renderbuffer Object */

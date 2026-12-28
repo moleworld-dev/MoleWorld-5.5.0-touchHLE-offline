@@ -606,6 +606,18 @@ fn init_touch_drag_slop(video_ctx: &sdl2::VideoSubsystem, window: &sdl2::video::
     };
     let dpi = if hdpi > 0.0 && vdpi > 0.0 { (hdpi + vdpi) * 0.5 } else { ddpi };
     let (dw, dh) = window.drawable_size();
+    // 软件渲染的手机模拟器可以由系统完成最后一步放大。DPI 对应屏幕像素，
+    // 起拖距离仍按 UIKit 窗口的原生像素算，不能随绘制倍率改变。
+    #[cfg(all(target_os = "ios", target_abi = "sim"))]
+    let (dw, dh) = {
+        let (mut w, mut h) = (0, 0);
+        unsafe { sdl2_sys::SDL_GetWindowSizeInPixels(window.raw(), &mut w, &mut h) };
+        if w > 0 && h > 0 {
+            (w as u32, h as u32)
+        } else {
+            (dw, dh)
+        }
+    };
     let draw_short = dw.min(dh) as f32;
     if !(50.0..=1000.0).contains(&dpi) || draw_short < 100.0 || guest_short == 0 {
         log!("[触屏起拖] DPI {:.0} / 画布 {}x{} 不可用,阈值保持 {} 点", dpi, dw, dh, TOUCH_DRAG_SLOP_DEFAULT);
