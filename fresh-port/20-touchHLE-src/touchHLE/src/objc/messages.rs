@@ -561,6 +561,14 @@ Type mismatch when sending message {} to {:?}!
     }
 }
 
+/// 只有游戏从普通消息桩进来时才允许直接跳往方法。其他入口必须先等方法返回。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageEntry {
+    GuestStub,
+    Standard,
+    SkipInitialize,
+}
+
 /// The core implementation of `objc_msgSend`, the main function of Objective-C.
 ///
 /// Note that while only two parameters (usually receiver and selector) are
@@ -580,7 +588,7 @@ fn objc_msgSend_inner(
     selector: SEL,
     super2: Option<Class>,
     tolerate_type_mismatch: bool,
-    skip_initialize: bool,
+    entry: MessageEntry,
 ) {
     crate::mole_perf::MSGSEND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     log_dbg!(
@@ -1221,12 +1229,30 @@ fn objc_msgSend_inner(
         // 钩子里可能跑过客体代码,重新取一次。
         cached = env.objc.message_cache.get(cache_key);
     }
-    if !skip_initialize && !cached.as_ref().is_some_and(|c| c.initialized) {
+    if entry != MessageEntry::SkipInitialize && !cached.as_ref().is_some_and(|c| c.initialized) {
         maybe_initialize_class(env, receiver);
     }
     if let Some(cached) = cached {
         if message_cache_check() {
             check_cached_message(env, orig_class, selector, super2.is_some(), &cached);
+        }
+        // 仅处理从游戏普通 objc_msgSend 桩进来的缓存命中。宿主、特殊返回、
+        // super、需要跟踪或前后处理的消息仍须在这里等方法返回。
+        if entry == MessageEntry::GuestStub
+            && !hookable
+            && cached.initialized
+            && !cached.draws_frame
+            && !cached.anim_render
+            && message_type_info.is_none()
+        {
+            if let IMP::Guest(imp) = &cached.imp {
+                if env.can_tail_dispatch() {
+                    // 模拟原生 objc_msgSend 的尾调用。保留参数、栈和 LR，
+                    // 让方法直接回到游戏，省掉嵌套的 run_call 和返回宿主的桩。
+                    env.cpu.branch(*imp);
+                    return;
+                }
+            }
         }
         if cached.draws_frame {
             on_draw_scene(env);
@@ -1434,12 +1460,17 @@ fn objc_msgSend_inner(
     }
 }
 
+/// 与宿主直接调用的 objc_msgSend 分开，NSInvocation 等宿主调用必须同步返回。
+pub(super) fn guest_send(env: &mut Environment, receiver: id, selector: SEL) {
+    objc_msgSend_inner(env, receiver, selector, None, false, MessageEntry::GuestStub)
+}
+
 /// Standard variant of `objc_msgSend`. See [objc_msgSend_inner].
 #[allow(non_snake_case)]
 pub(crate) fn objc_msgSend(env: &mut Environment, receiver: id, selector: SEL) {
     objc_msgSend_inner(
         env, receiver, selector, /* super2: */ None, /* tolerate_type_mismatch: */ false,
-        /* skip_initialize: */ false,
+        MessageEntry::Standard,
     )
 }
 
@@ -1447,7 +1478,7 @@ pub(crate) fn objc_msgSend(env: &mut Environment, receiver: id, selector: SEL) {
 pub(crate) fn _touchHLE_objc_msgSend_tolerant(env: &mut Environment, receiver: id, selector: SEL) {
     objc_msgSend_inner(
         env, receiver, selector, /* super2: */ None, /* tolerate_type_mismatch: */ true,
-        /* skip_initialize: */ false,
+        MessageEntry::Standard,
     )
 }
 
@@ -1460,7 +1491,7 @@ pub(crate) fn _touchHLE_objc_msgSend_no_initialize(
 ) {
     objc_msgSend_inner(
         env, receiver, selector, /* super2: */ None, /* tolerate_type_mismatch: */ false,
-        /* skip_initialize: */ true,
+        MessageEntry::SkipInitialize,
     )
 }
 
@@ -1481,7 +1512,7 @@ pub(super) fn objc_msgSend_stret(
 ) {
     objc_msgSend_inner(
         env, receiver, selector, /* super2: */ None, /* tolerate_type_mismatch: */ false,
-        /* skip_initialize: */ false,
+        MessageEntry::Standard,
     )
 }
 
@@ -1494,7 +1525,7 @@ pub(crate) fn _touchHLE_objc_msgSend_stret_tolerant(
 ) {
     objc_msgSend_inner(
         env, receiver, selector, /* super2: */ None, /* tolerate_type_mismatch: */ true,
-        /* skip_initialize: */ false,
+        MessageEntry::Standard,
     )
 }
 
@@ -1535,7 +1566,7 @@ pub(super) fn objc_msgSendSuper2(
         selector,
         /* super2: */ Some(class),
         /* tolerate_type_mismatch: */ false,
-        /* skip_initialize: */ false,
+        MessageEntry::Standard,
     )
 }
 

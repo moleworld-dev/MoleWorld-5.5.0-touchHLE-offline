@@ -1673,6 +1673,26 @@ impl Environment {
             && self.mem.read(next_instruction) == dyld::encode_a32_ret()
     }
 
+    /// 从解释器的普通 SVC 桩进入时，调用方的返回地址还在 LR。只在下一条确实是
+    /// bx lr 时才允许直接跳到游戏方法。禁止调试单步、清栈和 4 字节桩。
+    #[inline]
+    pub(crate) fn can_tail_dispatch(&self) -> bool {
+        if !cfg!(feature = "cpu_interpreter")
+            || self.gdb_server.is_some()
+            || self.remaining_ticks.is_none()
+            || self.options.zero_stack_after_guest_to_host_call.is_some()
+        {
+            return false;
+        }
+        let pc = self.cpu.regs()[cpu::Cpu::PC];
+        let Some(svc_pc) = pc.checked_sub(4) else {
+            return false;
+        };
+        let insn: u32 = self.mem.read(mem::ConstPtr::<u32>::from_bits(svc_pc));
+        (insn & (0xff00_0000 | dyld::Dyld::SVC_LAZY_LINK_RET_FLAG)) == 0xef00_0000
+            && self.is_at_stub_ret(svc_pc)
+    }
+
     #[inline(always)]
     /// Respond to the new CPU state (do nothing, execute an SVC or enter
     /// debugging) and decide what to do next.

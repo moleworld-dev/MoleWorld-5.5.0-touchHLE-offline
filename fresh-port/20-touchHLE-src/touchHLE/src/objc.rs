@@ -234,7 +234,10 @@ const FUNCTIONS: FunctionExports = &[
     export_c_func!(objc_retainAutorelease(_)),
     export_c_func!(objc_retainAutoreleaseReturnValue(_)),
     export_c_func!(objc_storeStrong(_, _)),
-    export_c_func!(objc_msgSend(_, _)),
+    {
+        use messages::guest_send;
+        crate::dyld::export_c_func_aliased!("objc_msgSend", guest_send(_, _))
+    },
     export_c_func!(objc_msgSend_stret(_, _, _)),
     export_c_func!(objc_msgSendSuper2(_, _)),
     export_c_func!(objc_getClass(_)),
