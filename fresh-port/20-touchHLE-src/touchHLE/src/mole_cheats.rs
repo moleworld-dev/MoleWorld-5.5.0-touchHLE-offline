@@ -8845,7 +8845,8 @@ fn ui43_is_kind(env: &Environment, obj: id, want: &str) -> bool {
 }
 
 /// [MoleWorld 宽屏适配·居中偏移] 一次性注册本模块用到的选择子。
-struct Ui43Sels {
+#[derive(Clone, Copy)]
+pub(crate) struct Ui43Sels {
     pos: SEL,
     set_pos: SEL,
     cs: SEL,
@@ -8860,8 +8861,12 @@ struct Ui43Sels {
     set_ap: SEL,
 }
 fn ui43_sels(env: &mut Environment) -> Ui43Sels {
+    // 宽屏场景添加精灵和拖动列表都会走这里。同一运行环境里的选择子一经注册就不会改变。
+    if let Some(sels) = env.objc.ui43_sels {
+        return sels;
+    }
     let mut r = |n: &str| env.objc.register_host_selector(n.to_string(), &mut env.mem);
-    Ui43Sels {
+    let sels = Ui43Sels {
         pos: r("position"),
         set_pos: r("setPosition:"),
         cs: r("contentSize"),
@@ -8874,7 +8879,9 @@ fn ui43_sels(env: &mut Environment) -> Ui43Sels {
         parent: r("parent"),
         rel_ap: r("isRelativeAnchorPoint"),
         set_ap: r("setAnchorPoint:"),
-    }
+    };
+    env.objc.ui43_sels = Some(sels);
+    sels
 }
 
 /// [MoleWorld 宽屏适配·诊断] [UI43] 逐节点日志:MOLE_UI43_DEBUG=1 才开。
