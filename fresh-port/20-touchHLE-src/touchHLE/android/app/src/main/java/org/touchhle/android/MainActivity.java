@@ -25,6 +25,8 @@ import android.os.Build;
 import android.content.ComponentCallbacks2;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.hardware.Sensor;
+import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -54,12 +56,63 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 /**
  * A wrapper class over SDLActivity
  */
 
 public class MainActivity extends SDLActivity {
+    // SDL 默认用加速度计轮询屏幕旋转，即使在村庄也会持续采样。
+    // 游戏体感直接读原生传感器，这里只需要知道显示方向有没有变。
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new GameSurface(context);
+    }
+
+    private static final class GameSurface extends SDLSurface implements DisplayManager.DisplayListener {
+        private final DisplayManager displays;
+        private boolean listening;
+
+        GameSurface(Context context) {
+            super(context);
+            displays = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+        }
+
+        @Override
+        public void enableSensor(int type, boolean enabled) {
+            if (type != Sensor.TYPE_ACCELEROMETER || displays == null) {
+                super.enableSensor(type, enabled);
+                return;
+            }
+            // 首次启动时 SDL 会在启动线程和恢复画面时各调用一次。
+            if (enabled == listening) return;
+            listening = enabled;
+            if (enabled) {
+                displays.registerDisplayListener(this, new Handler(Looper.getMainLooper()));
+                updateOrientation();
+            } else {
+                displays.unregisterDisplayListener(this);
+            }
+        }
+
+        private void updateOrientation() {
+            // 和 SDLActivity 启动时一致，按窗口当前的显示方向判断，遵守系统方向锁。
+            int orientation = SDLActivity.getCurrentOrientation();
+            if (orientation != mCurrentOrientation) {
+                mCurrentOrientation = orientation;
+                SDLActivity.onNativeOrientationChanged(orientation);
+                Log.v("touchHLE", "[方向] 显示旋转已更新 " + orientation);
+            }
+        }
+
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) {
+            if (listening) updateOrientation();
+        }
+    }
+
     @Override
     protected String[] getLibraries() {
         return new String[]{
