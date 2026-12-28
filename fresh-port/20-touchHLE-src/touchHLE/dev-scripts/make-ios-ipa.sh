@@ -113,6 +113,7 @@ cat > "$APP/Info.plist" <<'PLIST'
 	<!-- [MoleWorld iOS] 让 Documents 目录在「文件」app 里可见(日志+存档导入导出) -->
 	<key>UIFileSharingEnabled</key>        <true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key> <true/>
+	<key>NSMotionUsageDescription</key> <string>在「左左右右」小游戏中感应设备倾斜，控制角色方向。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key> <string>把你在游戏里拍的照片存进相册</string>
 	<key>CFBundleSupportedPlatforms</key>  <array><string>iPhoneOS</string></array>
 	<key>UIDeviceFamily</key>              <array><integer>1</integer><integer>2</integer></array>
