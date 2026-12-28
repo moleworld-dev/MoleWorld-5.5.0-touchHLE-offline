@@ -1974,6 +1974,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "GameSettings" => sel == "allowNotification:",
         // [复核修 2026-09-15] R5-3:startGame → startGame:(startGame 自己转调 startGame:,另有入口直发 startGame:1)。
         "GameManager" => sel == "startGame:",
+        "Building" => sel == "onMiniGameFinished",
         "UserVIPInfoData" => matches!(
             sel,
             "vipLevelWithNewType"
@@ -2022,6 +2023,14 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         {
             env.cpu.regs_mut()[0] = 0;
             Some(true)
+        }
+        // 主村建筑小游戏确认结算时，原版在这个回调里给奖励并更新建筑冷却。
+        // 等回调跑完，在下一个主线程安全点一起存人物和地图，避免退出后丢掉已领的奖励。
+        "Building" if sel == "onMiniGameFinished" => {
+            if !env.options.network_access && !crate::mole_cheats::island_session_active() {
+                request_local_save_soon();
+            }
+            None
         }
         "GameManager" if sel == "startGame:" => {
             if !env.options.network_access {
@@ -2092,7 +2101,6 @@ const PERIODIC_SAVE_INTERVAL_MS: u64 = 60_000;
 
 /// [2026-12-24 第二十轮] 让定时落盘在下一次运行循环受理点就做(门槛照旧逐项判)。安卓失去焦点时调用:从最近任务里划掉、
 /// 被系统回收之前总会先失去焦点,而切后台的原版存档要等 onStop 之后才跑,刚种下不到一分钟的菜可能赶不上。
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn request_local_save_soon() {
     if PERIODIC_SAVE_ON.load(Ordering::Relaxed) {
         PERIODIC_SAVE_NEXT_MS.store(0, Ordering::Relaxed);
