@@ -97,6 +97,9 @@ pub struct ObjC {
     /// 消息派发缓存,见 [messages::MessageCache]。
     message_cache: messages::MessageCache,
 
+    /// 宽屏布局和触摸共用的选择子，随当前游戏环境一起释放。
+    pub(crate) ui43_sels: Option<crate::mole_cheats::Ui43Sels>,
+
     /// Objects whose `dealloc` is currently running, and whether their memory
     /// should be freed once it returns. See [ObjC::begin_dealloc].
     deallocating: Vec<(id, bool)>,
@@ -118,6 +121,7 @@ impl ObjC {
             initializer_threads: FxHashMap::default(),
             message_type_info: None,
             message_cache: Default::default(),
+            ui43_sels: None,
             deallocating: Vec::new(),
         }
     }
