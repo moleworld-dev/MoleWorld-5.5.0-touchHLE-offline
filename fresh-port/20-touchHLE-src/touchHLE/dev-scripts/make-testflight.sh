@@ -175,6 +175,7 @@ cat > "$APP/Info.plist" <<PLIST
 	<key>UIStatusBarHidden</key>           <true/>
 	<key>UIFileSharingEnabled</key>        <true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key> <true/>
+	<key>NSMotionUsageDescription</key> <string>在「左左右右」小游戏中感应设备倾斜，控制角色方向。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key> <string>把你在游戏里拍的照片存进相册</string>
 	<key>LSApplicationCategoryType</key>   <string>public.app-category.games</string>
 	<key>ITSAppUsesNonExemptEncryption</key> <false/>
