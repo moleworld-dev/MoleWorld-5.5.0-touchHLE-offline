@@ -9069,14 +9069,19 @@ fn ui43_has_shifted_ancestor(env: &mut Environment, node: id, s: &Ui43Sels) -> b
     false
 }
 
-/// 切水果选关的末格会露在原屏右边，向左滑后第一格又可能露在左边。只接受已显示的格子，
+/// 切水果末关会露在原屏右边，四种小游戏的选关表左滑后也会有格子露在左边。只接受已显示的格子，
 /// 不让两侧空白或商店底板占住手指。表在选关层原点，容器随拖动改变位置。
-fn fruit_table_hit(env: &mut Environment, table: id, s: &Ui43Sels, point: CGPoint) -> bool {
+fn level_table_hit(env: &mut Environment, table: id, s: &Ui43Sels, point: CGPoint) -> bool {
     if !ui43_is_kind(env, table, "CCTableView") {
         return false;
     }
     let parent: id = msg_send(env, (table, s.parent));
-    if !ui43_is_kind(env, parent, "CutFruitLevelChoose") {
+    if parent == nil
+        || !matches!(
+            env.objc.get_class_name(crate::objc::ObjC::read_isa(parent, &env.mem)),
+            "CutFruitLevelChoose" | "MinerLevelChoose" | "PlowLevelChoose" | "BugLevelChoose"
+        )
+    {
         return false;
     }
     let container: id = crate::msg![env; table container_];
@@ -10023,7 +10028,7 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
                 if lr == 0x8fb60 && !(qx0 >= 0.0 && qx0 < UI43_W) {
                     // 0x8fb7e 只用此点判定是否接收按下。随后 0x8fba0 重新取触点，
                     // 原版仍按真实位置选格，滑动距离也不变。
-                    q.x = if fruit_table_hit(env, recv, &s, q) {
+                    q.x = if level_table_hit(env, recv, &s, q) {
                         qx0.clamp(0.0, UI43_W - 1.0)
                     } else {
                         -1.0e6
@@ -11485,8 +11490,8 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
         let lr = env.cpu.regs()[14] & !1u32;
         if (sel == "tableViewWithDataSource:size:" && lr == 0xab1d2) || (sel == "reloadData" && lr == 0xab372) {
             photo_list_fit(env, lr);
-        } else if sel == "setTouchRect:" && lr == 0x13cb2e {
-            // 切水果选关初始化。抬手时原版先按真实触点找到格子，再用 touchRect
+        } else if sel == "setTouchRect:" && matches!(lr, 0x13cb2e | 0x13fca2 | 0x15721e | 0x16a844) {
+            // 依次是切水果、挖矿石、打木桩、拍虫子的选关初始化。抬手时原版先按真实触点找到格子，再用 touchRect
             // 复核按下的位置(0x9202a)。只把左右边界放到可见边缘，高度和滑动范围照旧。
             let sp = env.cpu.regs()[13];
             let width: f32 = env.mem.read(ConstPtr::from_bits(sp));
