@@ -1976,6 +1976,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "GameManager" => sel == "startGame:",
         "Building" => sel == "onMiniGameFinished",
         "GameRoomState" => sel == "showOutXP",
+        "VillageMenuLayer" => sel == "isDivineGoodsArrayEmpty",
         "UserVIPInfoData" => matches!(
             sel,
             "vipLevelWithNewType"
@@ -2025,10 +2026,13 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
             env.cpu.regs_mut()[0] = 0;
             Some(true)
         }
+        // 占卜发放数值奖励和确认摆放实物后，原版都会检查剩余奖品。
+        // 两条路径都请求保存。下一件还拿在手里时，主线程的 gameMode 检查
+        // 会挡住落盘，最后一件处理完才一起保存人物和地图。
         // 主村小游戏建筑有两条独立的领奖路径。直接收取时，processAffactFunction
         // 先切换图标，再调 showOutXP 发经验和摩尔豆，返回后才写收取时间。
         // 和小游戏结算一样，等回调跑完，在下一次主线程安全点一起存人物和地图。
-        "Building" | "GameRoomState" if wants(class, sel) => {
+        "Building" | "GameRoomState" | "VillageMenuLayer" if wants(class, sel) => {
             if !env.options.network_access && !crate::mole_cheats::island_session_active() {
                 request_local_save_soon();
             }

@@ -1443,32 +1443,7 @@ fn save_island_map(env: &mut Environment) -> Option<String> {
     let arch_s = env
         .objc
         .register_host_selector("archivedDataWithRootObject:".to_string(), &mut env.mem);
-    // 进货已经扣钱、工人还没走到店时，原版暂留 beginTime=0。正常失活会在
-    // NewSceneShop onApplicationWillResignActive 补上当前时间，异常退出没有这个回调。
-    // 只在归档期间给在途订单补起点，否则读档会把零当成很久以前，直接卖完。
-    let shops = cafe_dict_get(env, md, "28");
-    let mut pending = Vec::new();
-    for shop in island_array_items(env, shops) {
-        if !crate::mole_items::is_kind_of(env, shop, "TMMapDataShop") {
-            continue;
-        }
-        let selling: u8 = crate::msg![env; shop isShopping];
-        if selling == 0 {
-            continue;
-        }
-        let start: f64 = crate::msg![env; shop beginTime];
-        let item: i32 = crate::msg![env; shop saleItemId];
-        let upgrading: u8 = crate::msg![env; shop isUpgrading];
-        if start == 0.0 && item > 0 && upgrading == 0 {
-            island_set_double(env, shop, "setBeginTime:", now_cf_secs().floor());
-            pending.push(shop);
-        }
-    }
     let data: id = msg_send(env, (arch_cls, arch_s, md));
-    // 即使归档失败，也让现场继续按工人到达时刻开始计时。
-    for shop in pending {
-        island_set_double(env, shop, "setBeginTime:", 0.0);
-    }
     if data == nil {
         return None; // 归档失败,绝不写空壳坏档
     }
@@ -9737,6 +9712,14 @@ fn wide_bg_align_on_add_child(env: &mut Environment) {
     if child == nil || !ui43_is_kind(env, child, "CCSprite") {
         return;
     }
+    // 5.5.0 的 CCSprite 及子类沿用 CCNode 的 contentSize (0x2d478c)，
+    // 它直接从偏移槽 0xb06ec0 指向的字段读宽高。普通精灵每帧反复加入，
+    // 先排除宽度不符的，省掉跨模拟器发消息。读不到或可能是底图仍照原路径核验。
+    if peek_ivar(env, child.to_bits(), 0xb06ec0)
+        .is_some_and(|bits| (f32::from_bits(bits) - WIDE_BG_W).abs() >= 0.5)
+    {
+        return;
+    }
     let saved = [
         env.cpu.regs()[0],
         env.cpu.regs()[1],
@@ -13492,6 +13475,16 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
                 //   另解;此处只保【经营态】(mod,seqId 已就绪,覆盖默认岛 90001+ 的种子建筑)。
                 ("NetworkManager", "setModObjectToServer:") => {
                     let snap: id = Ptr::from_bits(env.cpu.regs()[2]);
+                    // onSaleItemSelected 扣款后立即回写新订单 (0x31f752)。
+                    // 工人还没到店，原版快照里的开始时间可能是零，也可能沿用
+                    // 上一笔的时间。仅给这次进货的快照记起点，避免重开提前售完。
+                    // 不改现场，工人到店及正常失活时仍由原版回写实际时间。
+                    if env.cpu.regs()[14] & !1 == 0x31f756
+                        && snap != nil
+                        && crate::mole_items::is_kind_of(env, snap, "TMMapDataShop")
+                    {
+                        island_set_double(env, snap, "setBeginTime:", now_cf_secs().floor());
+                    }
                     writeback_island_object(env, snap);
                     island_mark_dirty();
                     return true;
