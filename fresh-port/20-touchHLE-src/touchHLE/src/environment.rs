@@ -100,6 +100,7 @@ pub struct Environment {
     pub startup_time: Instant,
     pub bundle: NullableBox<bundle::Bundle>,
     pub fs: NullableBox<fs::Fs>,
+    pub(crate) divine: crate::mole_items::divine::Journal,
     /// The window is only absent when running in headless mode.
     pub window: Option<Box<window::Window>>,
     pub openal_manager: NullableBox<OpenALManager>,
@@ -714,6 +715,7 @@ impl Environment {
         let mut env = Environment {
             startup_time,
             bundle: NullableBox::new(bundle),
+            divine: Default::default(),
             fs: NullableBox::new(fs),
             window,
             openal_manager: NullableBox::new(OpenALManager::new()?),
@@ -846,6 +848,7 @@ impl Environment {
         let mut env = Environment {
             startup_time,
             bundle: NullableBox::new(bundle),
+            divine: Default::default(),
             fs: NullableBox::new(fs),
             window,
             openal_manager: NullableBox::new(OpenALManager::new()?),
@@ -905,6 +908,7 @@ impl Environment {
         Self {
             startup_time: Instant::now(),
             bundle: NullableBox::null(),
+            divine: Default::default(),
             fs: NullableBox::null(),
             window: None,
             openal_manager: NullableBox::null(),

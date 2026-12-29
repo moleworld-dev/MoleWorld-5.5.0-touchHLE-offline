@@ -8529,10 +8529,15 @@ static WINSIZE_STALE: AtomicBool = AtomicBool::new(true);
 /// (见 objc/messages.rs)。本模块所有"转发真方法"都是宿主 msg_send,因此天然不会自我递归。
 /// 登记表以对象指针为键,dealloc 时移除 → 地址复用不会误判;★锁绝不跨 msg_send 持有。
 static UI43_ROOTS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
-/// 登记表长度镜像(无锁快判定)。
-static UI43_ROOTS_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// 宽屏时挂接精灵、检查触点和释放对象都要查这里。每个登记地址占一个位，
+// 没命中就不用锁表。地址可能落到同一位，命中仍逐项比较，移除时按剩余地址重算。
+// 只在持有 UI43_ROOTS 的锁时更新，零仍表示没有登记对象。
+static UI43_ROOT_BITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn ui43_root_bit(p: u32) -> usize {
+    1usize.rotate_left((p >> 4) ^ (p >> 10))
+}
 fn ui43_root_contains(p: u32) -> bool {
-    if UI43_ROOTS_LEN.load(O) == 0 {
+    if UI43_ROOT_BITS.load(O) & ui43_root_bit(p) == 0 {
         return false;
     }
     UI43_ROOTS.lock().unwrap().contains(&p)
@@ -8541,13 +8546,31 @@ fn ui43_root_add(p: u32) {
     let mut v = UI43_ROOTS.lock().unwrap();
     if !v.contains(&p) {
         v.push(p);
+        UI43_ROOT_BITS.store(UI43_ROOT_BITS.load(O) | ui43_root_bit(p), O);
     }
-    UI43_ROOTS_LEN.store(v.len(), O);
 }
 fn ui43_root_remove(p: u32) {
     let mut v = UI43_ROOTS.lock().unwrap();
     v.retain(|&x| x != p);
-    UI43_ROOTS_LEN.store(v.len(), O);
+    let bits = v.iter().fold(0, |bits, &x| bits | ui43_root_bit(x));
+    UI43_ROOT_BITS.store(bits, O);
+}
+
+#[test]
+fn ui43_root_same_bit() {
+    // 这两个地址共用一位，删掉其中之一不能让另一个从触摸判定中消失。
+    let a = 0x3010_0050;
+    let b = a + 0x1_0000;
+    assert_eq!(ui43_root_bit(a), ui43_root_bit(b));
+    ui43_root_add(a);
+    assert!(!ui43_root_contains(b));
+    ui43_root_add(b);
+    ui43_root_add(b);
+    ui43_root_remove(a);
+    assert!(!ui43_root_contains(a));
+    assert!(ui43_root_contains(b));
+    ui43_root_remove(b);
+    assert!(!ui43_root_contains(b));
 }
 
 /// [MoleWorld 宽屏适配·居中偏移 v2 · UIKit 子视图] 已右移的 UIKit 子视图(对象指针)登记表。
@@ -9908,7 +9931,7 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
     let lr = env.cpu.regs()[14] & !1u32;
     let fishing = fishing_edge_site(lr);
     let washroom = washroom_edge_site(lr);
-    if !fishing && !washroom && UI43_ROOTS_LEN.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
+    if !fishing && !washroom && UI43_ROOT_BITS.load(O) == 0 && UI43_VIEWS_LEN.load(O) == 0 {
         return false;
     }
     let s = ui43_fast_sels(env);
@@ -10024,7 +10047,7 @@ pub fn intercept_fast(env: &mut Environment, sel: SEL, from_host: bool) -> bool 
         }
         // 坐标换算:只在【白名单代码在问】且确实有根层被右移过时才动
         _ => {
-            if UI43_ROOTS_LEN.load(O) == 0 {
+            if UI43_ROOT_BITS.load(O) == 0 {
                 return false;
             }
             let recv: id = Ptr::from_bits(regs[1]);
