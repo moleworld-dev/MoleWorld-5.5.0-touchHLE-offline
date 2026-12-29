@@ -9712,6 +9712,14 @@ fn wide_bg_align_on_add_child(env: &mut Environment) {
     if child == nil || !ui43_is_kind(env, child, "CCSprite") {
         return;
     }
+    // 5.5.0 的 CCSprite 及子类沿用 CCNode 的 contentSize (0x2d478c)，
+    // 它直接从偏移槽 0xb06ec0 指向的字段读宽高。普通精灵每帧反复加入，
+    // 先排除宽度不符的，省掉跨模拟器发消息。读不到或可能是底图仍照原路径核验。
+    if peek_ivar(env, child.to_bits(), 0xb06ec0)
+        .is_some_and(|bits| (f32::from_bits(bits) - WIDE_BG_W).abs() >= 0.5)
+    {
+        return;
+    }
     let saved = [
         env.cpu.regs()[0],
         env.cpu.regs()[1],
