@@ -151,6 +151,13 @@ const DIVINE_POOL: [(u32, &[(u32, u32, u32)]); 6] = [
     (10, &[(14926, 1, 100)]),
 ];
 
+// 续领只接受本地占卜奖池里实际存在的编号和数量组合。
+pub(crate) fn is_divine_reward(object: u32, count: u32) -> bool {
+    DIVINE_POOL.iter().any(|(round, entries)| {
+        *round <= 5 && entries.iter().any(|&(id, n, _)| (id, n) == (object, count))
+    })
+}
+
 /// 包尾 md5 用的 16 字节盐(guest 数据段 byte_B3AE64;与私服 mole-protocol::SALT 相同)。
 const SALT: [u8; 16] = [
     0x21, 0xee, 0x5e, 0x1d, 0x8b, 0xf7, 0x81, 0x57, 0x67, 0x54, 0xbe, 0x70, 0x93, 0x01, 0xff, 0xe9,

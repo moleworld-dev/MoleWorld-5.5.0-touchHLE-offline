@@ -1858,9 +1858,10 @@ pub fn time_travel_hours(env: &mut Environment, hours: i64) -> DevResult {
 /// 存在这个旁路档(mole_activity.rs STATE_FILE,经 -[GameData pathForDataFile:]@0x75374 =
 /// NSSearchPathForDirectoriesInDomains(NSDocumentDirectory) 落在 Documents),漏掉它快照回滚后 userinfo 回到旧状态、
 /// 活动状态却停在最新,该领的奖励领不到或重复发。vip.dat 由 mole_items.rs SIDE_FILE 写,已在清单里。
+/// mole_divine.dat 要随人物和地图一起回滚，否则已领和待领的记录会错位。
 /// 刻意不收游戏自己的 3.dat(GameData.inappPurchaseInfo_ 内购交易记录)与 purchasereceipt.dat(购买凭证):
 /// 那是内购记账不是玩法进度,回滚它们只会让交易记录与贝壳数对不上。
-const SAVE_FILES: [&str; 12] = [
+const SAVE_FILES: [&str; 13] = [
     "userinfo.dat",
     "map.dat",
     "island_map.dat",
@@ -1874,6 +1875,7 @@ const SAVE_FILES: [&str; 12] = [
     "island_misc.dat",
     "vip.dat",
     "mole_activity.dat",
+    "mole_divine.dat",
 ];
 const SNAPSHOT_DIR: &str = "snapshots";
 const RESTORE_MARKER: &str = "RESTORE_PENDING";

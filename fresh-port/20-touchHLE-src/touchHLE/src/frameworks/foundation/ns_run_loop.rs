@@ -510,7 +510,7 @@ pub fn run_run_loop(
             crate::mole_activity::run_loop_poll(env);
         }
         // [2026-10-03] 道具模块的受理点(进村后检查存档里的负数摩尔豆等,见 mole_items::run_loop_poll),调用方只置标志。
-        if is_main_run_loop && crate::mole_items::run_loop_pending() {
+        if is_main_run_loop && crate::mole_items::run_loop_pending(env) {
             crate::mole_items::run_loop_poll(env);
         }
         // [2026-10-28] 放下的物件是红色时往外找最近的空位(见 mole_cheats::porter_free_spot_poll),attach 钩子只置标志。

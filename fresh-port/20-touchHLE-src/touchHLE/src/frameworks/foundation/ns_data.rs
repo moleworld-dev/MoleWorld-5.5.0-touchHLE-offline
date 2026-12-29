@@ -222,7 +222,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     } else {
         env.mem.bytes_at(host_object.bytes.cast(), host_object.length)
     };
-    let result = if use_aux_file {
+    // 人物和地图可由不同的原版回调写入，在实际替换文件时确认占卜奖励。
+    let result = if !env.options.network_access
+        && (file.ends_with("/map.dat") || file.ends_with("/userinfo.dat"))
+    {
+        env.divine.write_save(&mut env.fs, &file, slice, use_aux_file)
+    } else if use_aux_file {
         env.fs.write_atomic(GuestPath::new(&file), slice)
     } else {
         env.fs.write(GuestPath::new(&file), slice)

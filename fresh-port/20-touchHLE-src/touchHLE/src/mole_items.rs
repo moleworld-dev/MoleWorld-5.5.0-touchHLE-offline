@@ -24,6 +24,8 @@
 //! 让 mole_cheats 后续的同名钩子(强制 VIP、离岛落盘等)照常执行——若返回 Some(false) 会把它们短路掉。
 //! 发过宿主 msg_send 的分支在返回前一律恢复 r0-r3。
 
+pub(crate) mod divine;
+
 use crate::frameworks::foundation::ns_string;
 use crate::fs::GuestPathBuf;
 use crate::objc::{id, msg_send, nil, release, SEL};
@@ -989,6 +991,7 @@ fn note_next_login_day(s: &mut Side) -> bool {
 /// 当天不记登录日、在线计时也不开始。改挂 startGame:,三处入口都经过它且每次进村只触发一次。
 /// 天数规则见 note_login_day。
 fn on_enter_village(env: &mut Environment) {
+    divine::enter(env);
     side_ensure_loaded(env);
     // [2026-09-16] F2-05 时间旅行隔离:开发工具「时间旅行」的偏移只在内存里(重启回到现实),期间把「未来」的本地日写进 last_day,
     //   会让连续登录冻结到现实日期追上为止;往前拨超过 1 天还会把 streak 直接打回 1。
@@ -1976,7 +1979,9 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "GameManager" => sel == "startGame:",
         "Building" => sel == "onMiniGameFinished",
         "GameRoomState" => sel == "showOutXP",
-        "VillageMenuLayer" => sel == "isDivineGoodsArrayEmpty",
+        "VillageMenuLayer" => matches!(sel, "isDivineGoodsArrayEmpty" | "setDivineRewardsList:"),
+        "DivineGame" => matches!(sel, "showRewardOnTheCrystal:" | "exitGame"),
+        "WrapperManager" => sel == "addInvisibleReward:num:",
         "UserVIPInfoData" => matches!(
             sel,
             "vipLevelWithNewType"
@@ -2001,6 +2006,12 @@ pub fn wants(class: &str, sel: &str) -> bool {
 /// 前置拦截。None = 不归本模块管(或只做了旁路副作用,交给后续钩子/真方法);Some(true) = 已吞掉调用(r0 已写好);
 /// Some(false) = 做完副作用后放行真方法(发过宿主 msg_send 的分支已恢复 r0-r3)。
 pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> {
+    if matches!(class, "DivineGame" | "VillageMenuLayer" | "WrapperManager")
+        && wants(class, sel)
+        && !env.options.network_access
+    {
+        divine::observe(env, class, sel);
+    }
     match class {
         "NewStyleStoreItemsView" if sel == "loadObjectsDataByType:" => store_hook(env),
         // F5-8:250_0 头像 40-46 的 requireid 6009 么么公主的别墅 / 6010 花艺工作室锁。
@@ -2031,7 +2042,9 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         // 主村小游戏建筑有两条独立的领奖路径。直接收取时，processAffactFunction
         // 先切换图标，再调 showOutXP 发经验和摩尔豆，返回后才写收取时间。
         // 和小游戏结算一样，等回调跑完，在下一次主线程安全点一起存人物和地图。
-        "Building" | "GameRoomState" | "VillageMenuLayer" if wants(class, sel) => {
+        "Building" | "GameRoomState" | "VillageMenuLayer"
+            if wants(class, sel) && sel != "setDivineRewardsList:" =>
+        {
             if !env.options.network_access && !crate::mole_cheats::island_session_active() {
                 if class == "VillageMenuLayer" && PERIODIC_SAVE_ON.load(Ordering::Relaxed) {
                     DIVINE_SAVE_PENDING.store(true, Ordering::Relaxed);
@@ -2127,13 +2140,14 @@ fn due(pending: &AtomicBool, next_try_ms: &AtomicU64) -> bool {
 }
 
 /// ns_run_loop::run_run_loop 主线程每轮都调,平时只有三次原子读。
-pub fn run_loop_pending() -> bool {
+pub fn run_loop_pending(env: &Environment) -> bool {
     // [2026-10-07 第十一轮 R11-F-4] 墙钟跳变检测每轮做一次(只读两个时钟),跳了就排一次昼夜对钟。
     if day_night_clock_jumped() {
         DAY_NIGHT_RESYNC_PENDING.store(true, Ordering::Relaxed);
         DAY_NIGHT_NEXT_TRY_MS.store(0, Ordering::Relaxed);
     }
-    NEG_GOLD_CHECK_PENDING.load(Ordering::Relaxed)
+    env.divine.due()
+        || NEG_GOLD_CHECK_PENDING.load(Ordering::Relaxed)
         || due(&FIRST_CHARGE_PENDING, &FIRST_CHARGE_NEXT_TRY_MS)
         || due(&RECHARGE_UNLOCK_PENDING, &RECHARGE_UNLOCK_NEXT_TRY_MS)
         || due(&PERIODIC_SAVE_ON, &PERIODIC_SAVE_NEXT_MS)
@@ -2148,7 +2162,8 @@ pub fn run_loop_poll(env: &mut Environment) {
     let unlock = due(&RECHARGE_UNLOCK_PENDING, &RECHARGE_UNLOCK_NEXT_TRY_MS);
     let periodic = due(&PERIODIC_SAVE_ON, &PERIODIC_SAVE_NEXT_MS);
     let day_night = due(&DAY_NIGHT_RESYNC_PENDING, &DAY_NIGHT_NEXT_TRY_MS);
-    if !neg_gold && !gift && !unlock && !periodic && !day_night {
+    let resume = env.divine.due();
+    if !neg_gold && !gift && !unlock && !periodic && !day_night && !resume {
         return;
     }
     let pool_cls = env.objc.get_known_class("NSAutoreleasePool", &mut env.mem);
@@ -2162,6 +2177,9 @@ pub fn run_loop_poll(env: &mut Environment) {
     }
     if gift {
         first_charge_gift_poll(env);
+    }
+    if resume {
+        divine::resume(env);
     }
     if periodic {
         periodic_local_save_poll(env);
