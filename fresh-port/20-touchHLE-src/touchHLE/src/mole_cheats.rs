@@ -9709,7 +9709,21 @@ fn ui43_on_add_child(env: &mut Environment) {
 /// 不经 fs 层换图,任何比例的屏幕都是宽版。
 fn wide_bg_align_on_add_child(env: &mut Environment) {
     let child: id = Ptr::from_bits(env.cpu.regs()[2]);
-    if child == nil || !ui43_is_kind(env, child, "CCSprite") {
+    if child == nil {
+        return;
+    }
+    // 主村每帧连续挂入大量同类精灵。类及父类关系固定，只比较本次读到的
+    // isa，不记子节点地址、尺寸或锚点，避免对象复用、换图时沿用旧状态。
+    let class = crate::objc::ObjC::read_isa(child, &env.mem);
+    let sprite = match env.objc.ui43_last_sprite_class {
+        Some((last, result)) if last == class => result,
+        _ => {
+            let result = ui43_is_kind(env, child, "CCSprite");
+            env.objc.ui43_last_sprite_class = Some((class, result));
+            result
+        }
+    };
+    if !sprite {
         return;
     }
     // 5.5.0 的 CCSprite 及子类沿用 CCNode 的 contentSize (0x2d478c)，
