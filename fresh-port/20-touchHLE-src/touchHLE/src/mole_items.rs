@@ -2026,14 +2026,16 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
             env.cpu.regs_mut()[0] = 0;
             Some(true)
         }
-        // 占卜发放数值奖励和确认摆放实物后，原版都会检查剩余奖品。
-        // 两条路径都请求保存。下一件还拿在手里时，主线程的 gameMode 检查
-        // 会挡住落盘，最后一件处理完才一起保存人物和地图。
+        // 占卜屋在确认放下、发放数值、放弃当前奖品之后都会检查剩余奖品。
+        // 下一件可能马上进入摆放模式，给本次请求单独做标记。
         // 主村小游戏建筑有两条独立的领奖路径。直接收取时，processAffactFunction
         // 先切换图标，再调 showOutXP 发经验和摩尔豆，返回后才写收取时间。
         // 和小游戏结算一样，等回调跑完，在下一次主线程安全点一起存人物和地图。
         "Building" | "GameRoomState" | "VillageMenuLayer" if wants(class, sel) => {
             if !env.options.network_access && !crate::mole_cheats::island_session_active() {
+                if class == "VillageMenuLayer" && PERIODIC_SAVE_ON.load(Ordering::Relaxed) {
+                    DIVINE_SAVE_PENDING.store(true, Ordering::Relaxed);
+                }
                 request_local_save_soon();
             }
             None
@@ -2102,6 +2104,7 @@ static RECHARGE_UNLOCK_NEXT_TRY_MS: AtomicU64 = AtomicU64::new(0);
 /// (帧栈上),所以不在帧里做,只在受理点做。
 static PERIODIC_SAVE_ON: AtomicBool = AtomicBool::new(false);
 static PERIODIC_SAVE_NEXT_MS: AtomicU64 = AtomicU64::new(0);
+static DIVINE_SAVE_PENDING: AtomicBool = AtomicBool::new(false);
 static PERIODIC_SAVE_COUNT: AtomicU64 = AtomicU64::new(0);
 const PERIODIC_SAVE_INTERVAL_MS: u64 = 60_000;
 
@@ -2255,6 +2258,7 @@ fn day_night_resync(env: &mut Environment) {
 /// (新号物件不足 14 件时 saveMapData: 0x76934 由原版自己跳过)。运行循环受理点、自动释放池内调用,不在帧栈上。
 fn periodic_local_save_poll(env: &mut Environment) {
     let next = process_ms() + PERIODIC_SAVE_INTERVAL_MS;
+    let divine = DIVINE_SAVE_PENDING.swap(false, Ordering::Relaxed);
     let requested = PERIODIC_SAVE_NEXT_MS.swap(next, Ordering::Relaxed) == 0;
     if env.options.network_access {
         PERIODIC_SAVE_ON.store(false, Ordering::Relaxed);
@@ -2269,13 +2273,13 @@ fn periodic_local_save_poll(env: &mut Environment) {
         side_save(env);
     }
     // 失焦时赶着存的这一次没过门槛(手上正拿着物件、正在加载):几秒后再试,不白占一次定时。
-    if !periodic_local_save(env) && requested {
+    if !periodic_local_save(env, divine) && requested {
         PERIODIC_SAVE_NEXT_MS.store(process_ms() + 5_000, Ordering::Relaxed);
     }
 }
 
 /// 门槛全过并存了返回 true。
-fn periodic_local_save(env: &mut Environment) -> bool {
+fn periodic_local_save(env: &mut Environment, divine: bool) -> bool {
     let Some((scene, _)) = scene_and_mode(env) else {
         return false;
     };
@@ -2297,7 +2301,10 @@ fn periodic_local_save(env: &mut Environment) -> bool {
     }
     let s = sel_of(env, "gameMode");
     let mode: i32 = msg_send(env, (gm, s));
-    if mode != 1 {
+    // -[VillageMenuLayer onAddAllDivineGifts] 在 0x62d40 设模式 17。
+    // 上一件已由 finishBuild: 写入地图，下一件只是手上的预览，尚未入图。
+    // 只在奖品回调后的这次主线程检查放行，不放宽移动、仓库或串门的保存条件。
+    if mode != 1 && !(divine && mode == 17) {
         return false;
     }
     let s = sel_of(env, "villageLayer");
@@ -2333,7 +2340,9 @@ fn periodic_local_save(env: &mut Environment) -> bool {
     let s = sel_of(env, "updateTime");
     let updated: f64 = msg_send(env, (ui, s));
     let idle = crate::frameworks::core_foundation::time::cf_absolute_time_now() - updated;
-    if idle >= 240.0 {
+    // 连续两件实物之间没有数值奖励刷新 updateTime。若摆放超过四分钟，
+    // 刚按勾的物件也会被当作长期无变化而漏存。仅放行这次占卜回调的保存。
+    if idle >= 240.0 && !divine {
         return false;
     }
     if entries < 2 {

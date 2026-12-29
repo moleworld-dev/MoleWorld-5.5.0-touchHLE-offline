@@ -99,6 +99,8 @@ pub struct ObjC {
 
     /// 宽屏布局和触摸共用的选择子，随当前游戏环境一起释放。
     pub(crate) ui43_sels: Option<crate::mole_cheats::Ui43Sels>,
+    // 宽屏底图检查。只记当前运行环境中上一次子节点的类及其判断结果。
+    pub(crate) ui43_last_sprite_class: Option<(Class, bool)>,
 
     /// Objects whose `dealloc` is currently running, and whether their memory
     /// should be freed once it returns. See [ObjC::begin_dealloc].
@@ -122,6 +124,7 @@ impl ObjC {
             message_type_info: None,
             message_cache: Default::default(),
             ui43_sels: None,
+            ui43_last_sprite_class: None,
             deallocating: Vec::new(),
         }
     }
