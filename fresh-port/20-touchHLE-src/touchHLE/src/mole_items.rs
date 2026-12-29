@@ -2336,7 +2336,9 @@ fn periodic_local_save(env: &mut Environment, divine: bool) -> bool {
     let s = sel_of(env, "updateTime");
     let updated: f64 = msg_send(env, (ui, s));
     let idle = crate::frameworks::core_foundation::time::cf_absolute_time_now() - updated;
-    if idle >= 240.0 {
+    // 连续两件实物之间没有数值奖励刷新 updateTime。若摆放超过四分钟，
+    // 刚按勾的物件也会被当作长期无变化而漏存。仅放行这次占卜回调的保存。
+    if idle >= 240.0 && !divine {
         return false;
     }
     if entries < 2 {
