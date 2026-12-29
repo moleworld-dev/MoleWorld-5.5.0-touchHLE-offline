@@ -572,7 +572,21 @@ void SendVoiceChanges(ALCcontext *ctx, VoiceChange *tail)
     oldhead->mNext.store(tail, std::memory_order_release);
 
     const bool connected{device->Connected.load(std::memory_order_acquire)};
+#if defined(__APPLE__) || defined(__ANDROID__)
+    // 2026-12-29：播放或停止音效时，混音线程若被抢占，主线程会一直空转。
+    // 仅在提交播放状态变化时短暂自旋，随后让出处理器。仍须等本轮混音结束，
+    // 保留 waitForMix 的奇偶判定和内存顺序，不在混音回调内休眠。
+    unsigned spins{0};
+    while((device->MixCount.load(std::memory_order_acquire) & 1u) != 0u)
+    {
+        if(spins < 512u)
+            ++spins;
+        else
+            std::this_thread::sleep_for(std::chrono::microseconds{50});
+    }
+#else
     device->waitForMix();
+#endif
     if(!connected) [[unlikely]]
     {
         if(ctx->mStopVoicesOnDisconnect.load(std::memory_order_acquire))

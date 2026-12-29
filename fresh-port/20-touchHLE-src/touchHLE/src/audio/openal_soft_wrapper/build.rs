@@ -6,9 +6,6 @@
 use std::env;
 use std::path::Path;
 
-/*fn rerun_if_changed(path: &Path) {
-    println!("cargo:rerun-if-changed={}", path.to_str().unwrap());
-}*/
 fn link_search(path: &Path) {
     println!("cargo:rustc-link-search=native={}", path.to_str().unwrap());
 }
@@ -30,6 +27,9 @@ fn main() {
         let package_root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let workspace_root = package_root.join("../../..");
 
+        // 静态库在包目录外，修改音源等待逻辑也要触发 CMake 增量编译。
+        println!("cargo:rerun-if-changed=.");
+        println!("cargo:rerun-if-changed=../../../vendor/openal-soft/al/source.cpp");
         let mut build = cmake::Config::new(workspace_root.join("vendor/openal-soft"));
 
         // Prevent any out dir re-use for Android. For some reason, this causes
@@ -77,6 +77,4 @@ fn main() {
     } else {
         "openal"
     });
-    // rerun-if-changed seems to not work if pointed to a directory :(
-    //rerun_if_changed(&workspace_root.join("vendor/openal-soft"));
 }
