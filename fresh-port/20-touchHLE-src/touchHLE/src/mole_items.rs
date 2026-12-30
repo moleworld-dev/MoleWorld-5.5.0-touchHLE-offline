@@ -941,6 +941,32 @@ fn online_flush(s: &mut Side) {
     s.last_flush = Some(now);
 }
 
+// 读取成就和运行循环共用同一轮五分钟节流。主村以外也计时，后台没有起点。
+fn flush_online_if_due(s: &mut Side) -> bool {
+    if s.anchor.is_none() || s.last_flush.is_some_and(|t| t.elapsed().as_secs() < 300) {
+        return false;
+    }
+    online_flush(s);
+    true
+}
+
+#[test]
+fn online_checkpoint_counts_only_active_time_once() {
+    use std::time::Duration;
+    let mut s = Side::new();
+    s.online_ms = 123;
+    let earlier = Instant::now() - Duration::from_secs(301);
+    s.last_flush = Some(earlier);
+    assert!(!flush_online_if_due(&mut s));
+    assert_eq!(s.online_ms, 123);
+    s.anchor = Some(earlier);
+    assert!(flush_online_if_due(&mut s));
+    let saved = s.online_ms;
+    assert!(saved >= 301_123);
+    assert!(!flush_online_if_due(&mut s));
+    assert_eq!(s.online_ms, saved);
+}
+
 fn online_total_secs(s: &Side) -> u64 {
     let extra = s
         .anchor
@@ -1053,12 +1079,7 @@ fn stats_getter(env: &mut Environment, sel: &str) -> Option<bool> {
         } else {
             s.streak
         };
-        let due = s.anchor.is_some()
-            && s.last_flush.map_or(true, |t| t.elapsed().as_secs() >= 300);
-        if due {
-            online_flush(&mut s);
-        }
-        (v, due)
+        (v, flush_online_if_due(&mut s))
     };
     if need_save {
         side_save(env);
@@ -2309,12 +2330,14 @@ fn periodic_local_save_poll(env: &mut Environment) {
         PERIODIC_SAVE_ON.store(false, Ordering::Relaxed);
         return;
     }
-    // 连挂几夜、一直没离开过的,在这里补记当天。
-    let new_day = {
+    // 长时间不打开成就时，原版可能一直不读 onlineTimer。与跨日补记共用
+    // 主线程的定时检查，独立于下面的地图保存条件，避免退出时整段在线时长丢失。
+    let save_stats = {
         let mut s = side();
-        s.village_entered && note_next_login_day(&mut s)
+        let new_day = s.village_entered && note_next_login_day(&mut s);
+        flush_online_if_due(&mut s) || new_day
     };
-    if new_day {
+    if save_stats {
         side_save(env);
     }
     // 失焦时赶着存的这一次没过门槛(手上正拿着物件、正在加载):几秒后再试,不白占一次定时。
