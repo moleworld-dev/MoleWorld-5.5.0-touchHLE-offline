@@ -371,7 +371,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "GetItemRewardFromHaiwangLayer" => sel == "checkNetWork",
         "VillageMenuLayer" => sel == "activityGiftNum",
         "EditMenuLayer" => sel == "onCancelActivityGift",
-        "GameData" => sel == "isHighPriceRecycleTime" || sel == "hasFireworkGift",
+        "GameData" => matches!(sel, "isHighPriceRecycleTime" | "hasFireworkGift" | "setHasGetGiftData:"),
         // [2026-09-16] A1-01 春节烟花真正开播时才记当天额度
         "FireworkLayer" => sel == "showFireWorkFullScreen",
         // [2026-09-24 第四轮 K6 N-D4-1] 岛上 VIP 在线奖励:离线时奖励表为空就不开空奖励板,改弹原版离线提示。
@@ -826,6 +826,11 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         }
 
         // ── F2-6 废品站高价回收(圣诞窗口) ──
+        ("GameData", "setHasGetGiftData:") => {
+            // 活动公告先登记已领，再发放晶玉。等这次回调完成，让两项一起进地图。
+            crate::mole_items::request_local_save_soon();
+            None
+        }
         ("GameData", "isHighPriceRecycleTime") => {
             // 复核结论:不要去写 ivar(changeStateTo:8 会清零,0xe1042),改拦 getter;四个读取点
             // (JunkShopLayer init / NpcPrompt / OscarDialogueLayer / GameManager onCommandReceived:)自然走原版分支。
