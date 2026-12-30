@@ -5462,6 +5462,9 @@ static ISLAND_FLUSH_NOW_PENDING: AtomicBool = AtomicBool::new(false);
 ///   (整份 UserInfoData 归档 + AES 加密写盘)纯属重复。由置脏臂维护:排队时清零,之后见到 NewSceneData saveUserinfoToLocal
 ///   置 1,再见到主村 UserInfoData 的 add*/set* 清零(改了还没存)。
 static ISLAND_BATCH_MAIN_SAVED: AtomicBool = AtomicBool::new(false);
+/// 收款时原版已经把收入写进人物档，订单清空不能再等下一次合并。
+#[cfg(any(target_os = "ios", feature = "cpu_interpreter"))]
+static ISLAND_SHOP_COLLECTED: AtomicBool = AtomicBool::new(false);
 /// [2026-09-24 第五轮补挖 M-M6-1] 下一次 island_flush 跳过开头那次主档写(只由 island_flush_now_poll 在确认本批已存过主档时置位,
 ///   island_flush 一进门就取走并清零,早退路径也不会留给后面的节拍/离岛落盘)。
 static ISLAND_SKIP_MAIN_SAVE_ONCE: AtomicBool = AtomicBool::new(false);
@@ -5537,6 +5540,8 @@ fn island_request_flush_now() {
     if ISLAND_FLUSH_NOW_PENDING.swap(true, O) {
         return; // 已经排过一次,本轮受理时会把本次变化一起写掉
     }
+    #[cfg(any(target_os = "ios", feature = "cpu_interpreter"))]
+    ISLAND_SHOP_COLLECTED.store(false, O);
     ISLAND_BATCH_MAIN_SAVED.store(false, O); // [第五轮补挖 M-M6-1] 新批次:还没看到原版存主档
 }
 
@@ -5602,7 +5607,7 @@ pub fn island_flush_now_poll(env: &mut Environment) {
         return;
     }
     // [2026-09-24 第五轮补挖 M-M6-1] 只在解释器构建(iOS / cpu_interpreter)上:距上次落盘不到 1 秒就先不落,
-    //   PENDING 与 BATCH_MAIN_SAVED 保持不动(期间的关键操作不重复排队),下一轮(≤16ms)再看;连点收店/进货时
+    //   PENDING 与 BATCH_MAIN_SAVED 保持不动(期间的关键操作不重复排队),下一轮(≤16ms)再看;连续进货等操作时
     //   第一次立即落盘、之后最迟约 1 秒合并成一次:解释器下一整轮归档(每个 TMMapData 的 encodeWithCoder: 都在 guest 里跑)
     //   加主档加密写盘会明显掉帧。桌面 JIT 构建保持立即落盘。节拍先落了盘也无妨:到时 DIRTY 已清,下面直接空转。
     //   [第五轮遗留 FLUSH] 以前是按剩余时间 (1-el).max(0.05) 再 afterDelay 排一次,现在改为逐轮轮询,语义相同、零消息。
@@ -5611,7 +5616,12 @@ pub fn island_flush_now_poll(env: &mut Environment) {
         let recent = ISLAND_LAST_FLUSH
             .with(|c| c.get())
             .is_some_and(|t| t.elapsed().as_secs_f64() < 1.0);
-        if recent && ON_ISLAND.load(O) && ISLAND_DIRTY.load(O) && !ISLAND_FLUSHING.load(O) {
+        if recent
+            && !ISLAND_SHOP_COLLECTED.load(O)
+            && ON_ISLAND.load(O)
+            && ISLAND_DIRTY.load(O)
+            && !ISLAND_FLUSHING.load(O)
+        {
             return;
         }
     }
@@ -13551,6 +13561,15 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> bool {
                     }
                     writeback_island_object(env, snap);
                     island_mark_dirty();
+                    // 收店回调在发完钱、经验和建设值后提交空订单。只跳过本批
+                    // 的合并等待，仍由主线程在回调返回后处理，保留写盘失败退避。
+                    #[cfg(any(target_os = "ios", feature = "cpu_interpreter"))]
+                    if env.cpu.regs()[14] & !1 == 0x320000
+                        && snap != nil
+                        && ISLAND_FLUSH_NOW_PENDING.load(O)
+                    {
+                        ISLAND_SHOP_COLLECTED.store(true, O);
+                    }
                     return true;
                 }
                 // [2026-09-06 审计修] 删除同理:不接管则 mapData 只增不删,拆掉/收纳掉的建筑下次
