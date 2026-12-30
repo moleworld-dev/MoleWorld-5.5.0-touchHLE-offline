@@ -2112,12 +2112,12 @@ fn answer_request(env: &mut Environment, nm: id, cmd: u32, req: &[u8]) {
         //   currentGameMode 门、已解锁去重、发奖与存档都走原版。连续天数只在本地日期 == 上次 + 1 时加 1(on_enter_village),
         //   同一天重复进村不变,刷不出来。
         CMD_LOGIN_COUNT => {
-            let (streak, _) = crate::mole_items::offline_login_stats(env);
+            let streak = crate::mole_items::offline_login_streak(env);
             log!("[ACTIVITY] 连续登录 1051 回包 {} 天", streak);
             enqueue_reply(env, nm, cmd, vec![streak.min(255) as u8]);
         }
         CMD_ONLINE_TIME => {
-            let (_, secs) = crate::mole_items::offline_login_stats(env);
+            let secs = crate::mole_items::offline_online_time(env);
             log!("[ACTIVITY] 在线时长 1050 回包 {} 秒", secs);
             enqueue_reply(env, nm, cmd, secs.to_le_bytes().to_vec());
         }

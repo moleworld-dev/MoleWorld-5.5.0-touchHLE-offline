@@ -1088,12 +1088,47 @@ fn stats_getter(env: &mut Environment, sel: &str) -> Option<bool> {
     Some(true)
 }
 
-/// [2026-10-06 第九轮 R9-D1] 离线回环 1051/1050 回包用:(连续登录天数, 累计在线秒),与 stats_getter 的返回值同源。
-/// 进村补发在 startGame: 臂(on_enter_village 已先记好当天)之后的受理点执行,这里只读侧档,不改、不落盘。
-pub(crate) fn offline_login_stats(env: &mut Environment) -> (u32, u32) {
+/// 已经报给成就系统的完整秒数不能在重开时倒退。相同秒数不重复写入。
+fn reported_online_time(s: &mut Side) -> (u32, bool) {
+    let secs = online_total_secs(s);
+    let changed = secs > s.online_ms / 1000;
+    if changed {
+        online_flush(s);
+    }
+    ((s.online_ms / 1000).min(u32::MAX as u64) as u32, changed)
+}
+
+/// 登录天数在进村时已经保存，1051 只读计数。
+pub(crate) fn offline_login_streak(env: &mut Environment) -> u32 {
     side_ensure_loaded(env);
-    let s = side();
-    (s.streak, online_total_secs(&s).min(u32::MAX as u64) as u32)
+    side().streak
+}
+
+/// 1050 只在已有整秒增量时保存，不向逐帧读取或绘制路径添加写盘。
+pub(crate) fn offline_online_time(env: &mut Environment) -> u32 {
+    side_ensure_loaded(env);
+    if crate::libc::time::time_offset_secs() != 0 {
+        return online_total_secs(&side()).min(u32::MAX as u64) as u32;
+    }
+    let (secs, changed) = reported_online_time(&mut side());
+    if changed {
+        side_save(env);
+    }
+    secs
+}
+
+#[test]
+fn reported_seconds_survive_reopen_without_counting_twice() {
+    use std::time::Duration;
+    let mut s = Side::new();
+    s.online_ms = 2_795_737;
+    s.anchor = Some(Instant::now() - Duration::from_millis(5500));
+    let (secs, changed) = reported_online_time(&mut s);
+    assert!(changed && secs >= 2801);
+    let mut reopened = Side::new();
+    reopened.online_ms = s.online_ms;
+    assert_eq!(reported_online_time(&mut reopened), (secs, false));
+    assert_eq!(reported_online_time(&mut reopened), (secs, false));
 }
 
 /// 应用切后台/退出:在线计时暂停并落盘;回前台:进过村才恢复计时。只做宿主状态,不发消息。
