@@ -25,6 +25,13 @@ pub(crate) struct Journal {
     pending: Vec<(Account, ActState)>,
     // 主档已经成功替换，但清理临时记录时空间不足。重试前不能改写目标文件。
     cleanup: Option<ActState>,
+    refresh: Option<Refresh>,
+}
+
+// 确认按钮也可能因余额不足而返回，只有实际执行扣款才生成新五格。
+enum Refresh {
+    Checked(ActState),
+    Charged,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -85,6 +92,31 @@ fn save(fs: &mut Fs, text: &str) -> Result<(), FsError> {
 }
 
 impl Journal {
+    pub(super) fn check_refresh(&mut self, fs: &Fs) -> bool {
+        let path = fs.home_directory().join("Documents").join(STATE_FILE);
+        self.refresh = fs
+            .read(path)
+            .ok()
+            .and_then(|bytes| ActState::parse_checked(&bytes).ok())
+            .filter(|st| st.shells.len() == 5)
+            .map(Refresh::Checked);
+        self.refresh.is_some()
+    }
+
+    pub(super) fn charge_refresh(&mut self) -> bool {
+        let Some(Refresh::Checked(mut st)) = self.refresh.take() else {
+            return false;
+        };
+        super::refresh_shells(&mut st);
+        self.stage(Account::Player, &st);
+        self.refresh = Some(Refresh::Charged);
+        true
+    }
+
+    pub(super) fn take_refresh(&mut self) -> bool {
+        matches!(self.refresh.take(), Some(Refresh::Charged))
+    }
+
     pub(super) fn current(&self) -> Option<&ActState> {
         self.pending
             .last()
@@ -193,6 +225,32 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_only_once_after_charge() {
+        let mut journal = Journal::default();
+        let old = ActState {
+            pearl: 45,
+            dug: 27,
+            shells: vec![(1, 100); 5],
+            ..Default::default()
+        };
+        journal.refresh = Some(Refresh::Checked(old.clone()));
+        assert!(journal.current().is_none());
+        assert!(!journal.take_refresh());
+        assert!(!journal.charge_refresh());
+        journal.refresh = Some(Refresh::Checked(old));
+        assert!(journal.charge_refresh());
+        assert!(journal.take_refresh());
+        assert!(!journal.take_refresh());
+        let st = journal.current().unwrap();
+        assert_eq!((st.pearl, st.dug, st.shells.len()), (45, 27, 5));
+        assert!(st
+            .shells
+            .iter()
+            .all(|&(ty, ts)| (1..=4).contains(&ty) && ts == 0));
+        assert_eq!(journal.pending[0].0, Account::Player);
+    }
+
     #[test]
     fn interrupted_before_and_after_main_replace() {
         let old = ActState {

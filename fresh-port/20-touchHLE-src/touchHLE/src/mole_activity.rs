@@ -354,6 +354,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         // [补完 2026-09-15] F2-2 回环喂 1049 时吞掉 GameManager 的推广弹窗分发;离线进村时补发 1049
         "GameManager" => sel == "onCommandReceived:" || sel == "startGame:",
         "UserInfoLayer" => sel == "checkActivityStatus",
+        "WrapperManager" => sel == "addVipGold:",
         "ActionCenterLayer" => sel == "changeActionLayer:",
         // [2026-09-16] X4-02 三个活动层除 checkNetWork 外,再加时间旅行期间要在本地扣款之前拦下的付费入口
         "DailySignLayer" => matches!(
@@ -623,6 +624,17 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
             Some(true)
         }
 
+        // 刷新先经 WrapperManager 扣 3 贝壳，UserInfoData.addVipGold: 内部
+        // 当场保存人物，之后才发 1223。在这次写入前准备好五格，不推迟原版保存。
+        ("WrapperManager", "addVipGold:")
+            if lr_is(env, 0x2c250a) && env.cpu.regs()[2] as i32 == -3 =>
+        {
+            if env.settlement.charge_refresh() {
+                crate::mole_items::request_local_save_soon();
+            }
+            None
+        }
+
         // ── [2026-09-16] X4-02 时间旅行期间,在客户端本地扣款/发物之前拦下活动中心的付费入口 ──
         // F2-05 让旅行期间的侧档只写内存,但下面这些操作的扣款与发物由客户端本地完成、照常经 saveUserInfoData/saveMapData 进主档。
         // 重启后侧档回到旅行前:补签格、5 个贝壳、珍珠回滚而钱已扣;脚印/珍珠没扣而物品已入账,同一档位还能再兑。
@@ -643,6 +655,12 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         | ("SeabedSeekingTreasureMainLayer", "onSureRefreshClick")
         | ("SeabedSeekingTreasureMainLayer", "onExchangeRewardClick:") => {
             if !time_travel_active() && !previous_trade_waiting(env) {
+                // 五格来自刚打开的寻宝页。若已无法读取对应活动档，不能继续扣费。
+                if sel == "onSureRefreshClick" && !env.settlement.check_refresh(&env.fs) {
+                    log!("[活动结算] 无法核对海贝记录，取消本次刷新");
+                    env.cpu.regs_mut()[0] = 0;
+                    return Some(true);
+                }
                 return None;
             }
             // 确认框回调(onChooseUseVipGold / onChooseConfirm / onSureRefreshClick)只记日志不弹框,原因见 block_activity_payment。
@@ -2068,11 +2086,12 @@ fn answer_request(env: &mut Environment, nm: id, cmd: u32, req: &[u8]) {
             enqueue_reply(env, nm, cmd, encode_seabed_info(&st));
         }
         CMD_SEABED_REFRESH => {
-            // 客户端已在 onSureRefreshClick@0x2c250a 本地扣了 3 贝壳(addVipGold:-3),这里重新生成 5 个贝壳。
+            // 本地扣款时已经抽过一次。只对没有经过这处扣款的原有请求保留原逻辑。
             let mut st = load_state(env);
-            let dug = st.dug;
-            st.shells = (0..5).map(|_| (roll_shell_type(dug), 0u32)).collect();
-            save_state(env, &st);
+            if !env.settlement.take_refresh() {
+                refresh_shells(&mut st);
+                save_state(env, &st);
+            }
             let mut b = Vec::new();
             put_u32(&mut b, 5);
             for (i, (t, ts)) in st.shells.iter().enumerate() {
@@ -2525,9 +2544,13 @@ fn seabed_ensure_shells(st: &mut ActState) -> bool {
     if st.shells.len() == 5 {
         return false;
     }
+    refresh_shells(st);
+    true
+}
+
+fn refresh_shells(st: &mut ActState) {
     let dug = st.dug;
     st.shells = (0..5).map(|_| (roll_shell_type(dug), 0u32)).collect();
-    true
 }
 
 /// 1219 body(parseSeabedSeekingTreasureActivityInfo@0x1ca98c 核实):
