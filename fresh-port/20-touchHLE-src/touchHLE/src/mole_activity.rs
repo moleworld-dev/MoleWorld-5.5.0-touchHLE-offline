@@ -2296,7 +2296,10 @@ fn sign_day(env: &mut Environment, day: u32, is_patch: bool) {
     if is_patch {
         st.sign_patch = st.sign_patch.saturating_add(1);
     }
-    save_state(env, &st);
+    // 付费补签的扣款由原版先在人物数据里完成。免费签到只改活动档。
+    if save_state(env, &st) && is_patch {
+        crate::mole_items::request_local_save_soon();
+    }
     log!(
         "[ACTIVITY] 签到记账 cmd=1116 day={} patch={} 脚印={} 本月补签={}",
         day,
