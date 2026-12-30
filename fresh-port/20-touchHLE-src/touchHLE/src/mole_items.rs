@@ -941,6 +941,32 @@ fn online_flush(s: &mut Side) {
     s.last_flush = Some(now);
 }
 
+// 读取成就和运行循环共用同一轮五分钟节流。主村以外也计时，后台没有起点。
+fn flush_online_if_due(s: &mut Side) -> bool {
+    if s.anchor.is_none() || s.last_flush.is_some_and(|t| t.elapsed().as_secs() < 300) {
+        return false;
+    }
+    online_flush(s);
+    true
+}
+
+#[test]
+fn online_checkpoint_counts_only_active_time_once() {
+    use std::time::Duration;
+    let mut s = Side::new();
+    s.online_ms = 123;
+    let earlier = Instant::now() - Duration::from_secs(301);
+    s.last_flush = Some(earlier);
+    assert!(!flush_online_if_due(&mut s));
+    assert_eq!(s.online_ms, 123);
+    s.anchor = Some(earlier);
+    assert!(flush_online_if_due(&mut s));
+    let saved = s.online_ms;
+    assert!(saved >= 301_123);
+    assert!(!flush_online_if_due(&mut s));
+    assert_eq!(s.online_ms, saved);
+}
+
 fn online_total_secs(s: &Side) -> u64 {
     let extra = s
         .anchor
@@ -1053,12 +1079,7 @@ fn stats_getter(env: &mut Environment, sel: &str) -> Option<bool> {
         } else {
             s.streak
         };
-        let due = s.anchor.is_some()
-            && s.last_flush.map_or(true, |t| t.elapsed().as_secs() >= 300);
-        if due {
-            online_flush(&mut s);
-        }
-        (v, due)
+        (v, flush_online_if_due(&mut s))
     };
     if need_save {
         side_save(env);
@@ -1980,6 +2001,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "GameManager" => sel == "startGame:",
         "Building" => sel == "onMiniGameFinished",
         "GameRoomState" => sel == "showOutXP",
+        "DailyQuest" => sel == "rewardXP:gold:",
         "VillageMenuLayer" => matches!(sel, "isDivineGoodsArrayEmpty" | "setDivineRewardsList:"),
         "DivineGame" => matches!(sel, "showRewardOnTheCrystal:" | "exitGame"),
         "WrapperManager" => sel == "addInvisibleReward:num:",
@@ -2043,7 +2065,9 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         // 主村小游戏建筑有两条独立的领奖路径。直接收取时，processAffactFunction
         // 先切换图标，再调 showOutXP 发经验和摩尔豆，返回后才写收取时间。
         // 和小游戏结算一样，等回调跑完，在下一次主线程安全点一起存人物和地图。
-        "Building" | "GameRoomState" | "VillageMenuLayer"
+        // 主村日常领奖只在 saveQuestResults 里存了地图。人物经验和豆也要随
+        // 领奖进度保存，否则重开后任务已交却拿不到奖励。黄金岛仍由岛上路径保存。
+        "Building" | "GameRoomState" | "VillageMenuLayer" | "DailyQuest"
             if wants(class, sel) && sel != "setDivineRewardsList:" =>
         {
             if !env.options.network_access && !crate::mole_cheats::island_session_active() {
@@ -2313,12 +2337,14 @@ fn periodic_local_save_poll(env: &mut Environment) {
         PERIODIC_SAVE_ON.store(false, Ordering::Relaxed);
         return;
     }
-    // 连挂几夜、一直没离开过的,在这里补记当天。
-    let new_day = {
+    // 长时间不打开成就时，原版可能一直不读 onlineTimer。与跨日补记共用
+    // 主线程的定时检查，独立于下面的地图保存条件，避免退出时整段在线时长丢失。
+    let save_stats = {
         let mut s = side();
-        s.village_entered && note_next_login_day(&mut s)
+        let new_day = s.village_entered && note_next_login_day(&mut s);
+        flush_online_if_due(&mut s) || new_day
     };
-    if new_day {
+    if save_stats {
         side_save(env);
     }
     // 失焦时赶着存的这一次没过门槛(手上正拿着物件、正在加载):几秒后再试,不白占一次定时。
