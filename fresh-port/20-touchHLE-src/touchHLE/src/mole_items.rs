@@ -2001,6 +2001,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "GameManager" => sel == "startGame:",
         "Building" => sel == "onMiniGameFinished",
         "GameRoomState" => sel == "showOutXP",
+        "DailyQuest" => sel == "rewardXP:gold:",
         "VillageMenuLayer" => matches!(sel, "isDivineGoodsArrayEmpty" | "setDivineRewardsList:"),
         "DivineGame" => matches!(sel, "showRewardOnTheCrystal:" | "exitGame"),
         "WrapperManager" => sel == "addInvisibleReward:num:",
@@ -2064,7 +2065,9 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         // 主村小游戏建筑有两条独立的领奖路径。直接收取时，processAffactFunction
         // 先切换图标，再调 showOutXP 发经验和摩尔豆，返回后才写收取时间。
         // 和小游戏结算一样，等回调跑完，在下一次主线程安全点一起存人物和地图。
-        "Building" | "GameRoomState" | "VillageMenuLayer"
+        // 主村日常领奖只在 saveQuestResults 里存了地图。人物经验和豆也要随
+        // 领奖进度保存，否则重开后任务已交却拿不到奖励。黄金岛仍由岛上路径保存。
+        "Building" | "GameRoomState" | "VillageMenuLayer" | "DailyQuest"
             if wants(class, sel) && sel != "setDivineRewardsList:" =>
         {
             if !env.options.network_access && !crate::mole_cheats::island_session_active() {
