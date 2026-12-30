@@ -992,6 +992,7 @@ fn note_next_login_day(s: &mut Side) -> bool {
 /// 天数规则见 note_login_day。
 fn on_enter_village(env: &mut Environment) {
     divine::enter(env);
+    env.haiwang.enter(&mut env.fs);
     side_ensure_loaded(env);
     // [2026-09-16] F2-05 时间旅行隔离:开发工具「时间旅行」的偏移只在内存里(重启回到现实),期间把「未来」的本地日写进 last_day,
     //   会让连续登录冻结到现实日期追上为止;往前拨超过 1 天还会把 streak 直接打回 1。
@@ -2129,6 +2130,33 @@ pub fn request_local_save_soon() {
     }
 }
 
+// 续领仅在主村地图加载完成、没有其他弹窗或正在摆放的物件时启动。
+pub(crate) fn reward_ui(env: &mut Environment) -> Option<id> {
+    use crate::msg;
+    if env.options.network_access
+        || crate::mole_cheats::island_session_active()
+        || scene_and_mode(env) != Some((1, 1))
+        || refuse_if_popup_open(env).is_err()
+    {
+        return None;
+    }
+    let am = shared(env, "ActorManager", "Instance");
+    let gm = shared(env, "GameManager", "sharedManager");
+    if am == nil || gm == nil {
+        return None;
+    }
+    let loading: u8 = msg![env; am m_isLoadMap];
+    let mode: i32 = msg![env; gm gameMode];
+    if loading != 0 || mode != 1 {
+        return None;
+    }
+    let ui: id = msg![env; gm villageUILayer];
+    if !is_kind_of(env, ui, "VillageMenuLayer") {
+        return None;
+    }
+    Some(ui)
+}
+
 fn process_ms() -> u64 {
     static T0: OnceLock<Instant> = OnceLock::new();
     T0.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -2147,6 +2175,7 @@ pub fn run_loop_pending(env: &Environment) -> bool {
         DAY_NIGHT_NEXT_TRY_MS.store(0, Ordering::Relaxed);
     }
     env.divine.due()
+        || env.haiwang.due()
         || NEG_GOLD_CHECK_PENDING.load(Ordering::Relaxed)
         || due(&FIRST_CHARGE_PENDING, &FIRST_CHARGE_NEXT_TRY_MS)
         || due(&RECHARGE_UNLOCK_PENDING, &RECHARGE_UNLOCK_NEXT_TRY_MS)
@@ -2162,7 +2191,7 @@ pub fn run_loop_poll(env: &mut Environment) {
     let unlock = due(&RECHARGE_UNLOCK_PENDING, &RECHARGE_UNLOCK_NEXT_TRY_MS);
     let periodic = due(&PERIODIC_SAVE_ON, &PERIODIC_SAVE_NEXT_MS);
     let day_night = due(&DAY_NIGHT_RESYNC_PENDING, &DAY_NIGHT_NEXT_TRY_MS);
-    let resume = env.divine.due();
+    let resume = env.divine.due() || env.haiwang.due();
     if !neg_gold && !gift && !unlock && !periodic && !day_night && !resume {
         return;
     }
@@ -2178,8 +2207,10 @@ pub fn run_loop_poll(env: &mut Environment) {
     if gift {
         first_charge_gift_poll(env);
     }
-    if resume {
+    if env.divine.due() {
         divine::resume(env);
+    } else if env.haiwang.due() {
+        crate::mole_activity::haiwang::resume(env);
     }
     if periodic {
         periodic_local_save_poll(env);
@@ -2360,7 +2391,7 @@ fn periodic_local_save(env: &mut Environment, divine: bool) -> bool {
     let idle = crate::frameworks::core_foundation::time::cf_absolute_time_now() - updated;
     // 连续两件实物之间没有数值奖励刷新 updateTime。若摆放超过四分钟，
     // 刚按勾的物件也会被当作长期无变化而漏存。仅放行这次占卜回调的保存。
-    if idle >= 240.0 && !divine {
+    if idle >= 240.0 && !divine && !matches!(env.haiwang, crate::mole_activity::haiwang::Journal::Confirmed(_)) {
         return false;
     }
     if entries < 2 {

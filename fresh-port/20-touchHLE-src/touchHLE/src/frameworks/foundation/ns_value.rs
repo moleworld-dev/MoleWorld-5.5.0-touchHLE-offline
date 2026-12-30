@@ -211,6 +211,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
++ (id)numberWithUnsignedLong:(u32)value {
+    // 客体的 unsigned long 和 unsigned int 均为 32 位。
+    // 活动领奖用前者记录编号，重进公告用后者查找同一个编号。
+    msg![env; this numberWithUnsignedInt:value]
+}
+
 + (id)numberWithInt:(i32)value {
     // TODO: for greater efficiency we could return a static-lifetime value
 

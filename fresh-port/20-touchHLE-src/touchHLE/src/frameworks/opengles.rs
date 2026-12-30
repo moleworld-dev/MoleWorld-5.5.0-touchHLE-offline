@@ -33,8 +33,8 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 
 #[derive(Default)]
 pub struct State {
-    /// Current EAGLContext for each thread
-    /// (每次图形调用都要查一次,所以用快哈希。)
+    // 线程 0 固定为主线程，逐次绘图直接读写同一个槽。其他线程仍各有独立上下文。
+    main_ctx: Option<crate::objc::id>,
     current_ctxs: rustc_hash::FxHashMap<crate::ThreadId, Option<crate::objc::id>>,
     strings_cache: std::collections::HashMap<GLenum, ConstPtr<u8>>,
     /// 最近一帧是绕过合成器直接上屏的:(渲染缓冲, 它绑定的图层)。合成器重新接手时据此补读这一帧。
@@ -42,8 +42,11 @@ pub struct State {
 }
 impl State {
     fn current_ctx_for_thread(&mut self, thread: crate::ThreadId) -> &mut Option<crate::objc::id> {
-        self.current_ctxs.entry(thread).or_insert(None);
-        self.current_ctxs.get_mut(&thread).unwrap()
+        if thread == 0 {
+            &mut self.main_ctx
+        } else {
+            self.current_ctxs.entry(thread).or_insert(None)
+        }
     }
 }
 
@@ -66,4 +69,29 @@ fn get_thread_context<'objc>(
     let host_obj = objc.borrow_mut::<eagl::EAGLContextHostObject>(current_ctx.unwrap());
     let gles_ctx = host_obj.gles_ctx.as_deref_mut().unwrap();
     gles_ctx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::State;
+    use crate::mem::Ptr;
+
+    #[test]
+    fn context_switches_are_local_to_the_guest_thread() {
+        let mut state = State::default();
+        let a = Some(Ptr::from_bits(0x10000));
+        let b = Some(Ptr::from_bits(0x20000));
+        assert_eq!(*state.current_ctx_for_thread(0), None);
+        *state.current_ctx_for_thread(0) = a;
+        assert_eq!(*state.current_ctx_for_thread(2), None);
+        *state.current_ctx_for_thread(2) = b;
+        *state.current_ctx_for_thread(1) = a;
+        *state.current_ctx_for_thread(0) = None;
+        assert_eq!(*state.current_ctx_for_thread(2), b);
+        assert_eq!(*state.current_ctx_for_thread(1), a);
+        *state.current_ctx_for_thread(0) = b;
+        *state.current_ctx_for_thread(2) = None;
+        assert_eq!(*state.current_ctx_for_thread(0), b);
+        assert_eq!(*state.current_ctx_for_thread(2), None);
+    }
 }

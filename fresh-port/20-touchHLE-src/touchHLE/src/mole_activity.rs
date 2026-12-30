@@ -64,6 +64,8 @@
 //! 不伪造报文、不走 parseVipInfo(本地 VIP 三值由 mole_items 的 vip.dat 侧档负责);进村(0x19ca0)与假充值(0x117dcc)照原版入口补发;
 //! 修改器「强制 VIP」开着时跳过成就判定那一步(只刷新 HUD 与贝壳树)。见 vip_info_poll。
 
+pub(crate) mod haiwang;
+
 use crate::frameworks::foundation::ns_string;
 use crate::fs::GuestPath;
 use crate::mem::{ConstPtr, ConstVoidPtr, GuestUSize, MutPtr, Ptr};
@@ -367,6 +369,8 @@ pub fn wants(class: &str, sel: &str) -> bool {
         ),
         // [2026-10-04 第八轮 R8-C1] 海王贝奖励面板自己的网络检查(见 intercept 里的 checkNetWork 臂)
         "GetItemRewardFromHaiwangLayer" => sel == "checkNetWork",
+        "VillageMenuLayer" => sel == "activityGiftNum",
+        "EditMenuLayer" => sel == "onCancelActivityGift",
         "GameData" => sel == "isHighPriceRecycleTime" || sel == "hasFireworkGift",
         // [2026-09-16] A1-01 春节烟花真正开播时才记当天额度
         "FireworkLayer" => sel == "showFireWorkFullScreen",
@@ -602,6 +606,10 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         //   真正的发奖(0x3fa5cc closeMainLayer → 0x3fa606 initActivityGiftNum:1 → 0x3fa626 onAddActivityGiftToMap:rewardId_ →
         //   0x3fa654 setIsGetDigHaiwangShellReward:1)整段走不到,奖励永久丢失。同上口径返回 YES,让原版自己关页、发活动礼包、进摆放。
         //   触摸回调不在帧栈上;只写 r0,不发消息。岛上与在线由 intercept 入口「只在离线主村生效」的总闸排除。
+        ("VillageMenuLayer", "activityGiftNum") | ("EditMenuLayer", "onCancelActivityGift") => {
+            haiwang::observe(env, class, sel);
+            None
+        }
         ("GetItemRewardFromHaiwangLayer", "checkNetWork") => {
             log!("[ACTIVITY] 海王贝奖励面板 checkNetWork:离线由回环代答,返回 YES,照原版关页并把奖励发到庄园");
             env.cpu.regs_mut()[0] = 1;
@@ -1377,6 +1385,7 @@ struct ActState {
     dug: u32,
     /// 海底寻宝:5 个贝壳 (pearlType, lastTimestamp[CFAbsoluteTime 秒])。
     shells: Vec<(u32, u32)>,
+    haiwang: Option<haiwang::Gift>,
     /// 节日烟花最近一次放的日期 yyyymmdd(每天最多一次)。
     firework_day: u32,
     /// [2026-09-16] E-03 主村每日任务选题所属日期 yyyymmdd(与客户端截止时间同一口径,见 daily_day_key)。
@@ -1407,6 +1416,7 @@ impl Default for ActState {
             pearl: 0,
             dug: 0,
             shells: Vec::new(),
+            haiwang: None,
             firework_day: 0,
             daily_day: 0,
             daily_vals: Vec::new(),
@@ -1452,6 +1462,9 @@ impl ActState {
             .map(|(ym, days, patch, reward, exch)| format!("{ym}:{days}:{patch}:{reward}:{exch}"))
             .collect();
         body.push_str(&format!("sign_hist={}\n", hist.join(";")));
+        if let Some(gift) = &self.haiwang {
+            gift.append(&mut body);
+        }
         let sum = crate::mole_items::fnv1a(body.as_bytes());
         body.push_str(&format!("sum={:08x}\n", sum));
         body
@@ -1498,6 +1511,7 @@ impl ActState {
                         }
                     }
                 }
+                "haiwang" => st.haiwang = haiwang::Gift::parse(v),
                 "shells" => {
                     let mut shells = Vec::new();
                     for item in v.split(';') {
@@ -1707,12 +1721,12 @@ fn backup_corrupt_state(env: &mut Environment, path: id, bytes: &[u8], why: &str
     }
 }
 
-fn save_state(env: &mut Environment, st: &ActState) {
+fn save_state(env: &mut Environment, st: &ActState) -> bool {
     // [2026-09-16] F2-05 时间旅行中只写内存缓存。
     if time_travel_active() {
         TT_STATE.with(|c| *c.borrow_mut() = Some(st.clone()));
         log!("[ACTIVITY] 时间旅行中:{} 只写内存缓存,不落盘", STATE_FILE);
-        return;
+        return false;
     }
     // [2026-09-16] F2-06 坏档备份失败时,不拿内存里的默认值覆盖原文件(提示只打一次,签到/挖贝每次操作都会走到这里)。
     if ACT_SAVE_BLOCKED.load(O) {
@@ -1722,12 +1736,12 @@ fn save_state(env: &mut Environment, st: &ActState) {
                 STATE_FILE
             );
         }
-        return;
+        return false;
     }
     let path = state_path(env);
     if path == nil {
         log!("[ACTIVITY] 存档失败:拿不到 {} 的路径", STATE_FILE);
-        return;
+        return false;
     }
     let text = st.serialize();
     let bytes = text.as_bytes();
@@ -1741,11 +1755,12 @@ fn save_state(env: &mut Environment, st: &ActState) {
     env.mem.free(ptr.cast());
     if data == nil {
         log!("[ACTIVITY] 存档失败:NSData 创建失败");
-        return;
+        return false;
     }
     let w = sel_named(env, "writeToFile:atomically:");
     let ok: bool = msg_send(env, (data, w, path, true));
     log!("[ACTIVITY] 存盘 {}(ok={})", STATE_FILE, ok);
+    ok
 }
 
 // ═════════════════════════════════════════════ 业务 ═════════════════════════════════════════════
@@ -2519,7 +2534,27 @@ fn seabed_dig(env: &mut Environment, nm: id, pos: u32, shell_type: u32) {
     // 挖过的贝壳换成新类型并记下挖掘时间(Unix 秒,见 encode_seabed_info:客户端会先减掉 1970→2001 的差值),
     // 重开层时 displayUI 据此算 5 分钟冷却。
     st.shells[idx] = (new_type, now_cf_u32().saturating_add(CF_EPOCH_UNIX_SECS));
-    save_state(env, &st);
+    if shell_type == 4 && !time_travel_active() {
+        if let Some(object) = haiwang::drawn(env, nm) {
+            log!("[海王贝] 记录已抽中的物件 {}", object);
+            st.haiwang = Some(haiwang::Gift::new(object));
+        } else {
+            log!("[海王贝] 未读到原版奖品，不另行抽取");
+        }
+    }
+    // 只有冷却和奖品都已写入时，才让后续地图写盘受待领记录保护。
+    // 活动存档本身不可写时，不能让缺失的待领记录阻塞整座村庄的保存。
+    let saved = save_state(env, &st);
+    // 豆贝先由原版扣豆，晶玉贝先扣晶玉。珍珠和冷却此时已经写入活动档，
+    // 等本次点击回调结束就保存人物与地图，避免退出后只留下珍珠。
+    if saved && matches!(shell_type, 1..=3) {
+        crate::mole_items::request_local_save_soon();
+    }
+    if saved && shell_type == 4 {
+        if let Some(gift) = &st.haiwang {
+            env.haiwang = haiwang::Journal::Holding(gift.object);
+        }
+    }
     log!(
         "[ACTIVITY] 海底寻宝挖贝 pos={} type={} 珍珠+{} → {} 新贝壳类型={}",
         pos,
