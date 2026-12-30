@@ -2388,7 +2388,11 @@ fn sign_exchange_confirm(env: &mut Environment, index: u32) {
     }
     st.sign_foot = st.sign_foot.saturating_sub(cost);
     st.exch_mask |= bit;
-    save_state(env, &st);
+    // 原版已把晶玉加到主村。扣掉脚印后，本次回调返回就保存主村，
+    // 不能让重开时只留下已兑标记。重复确认不会走到这里。
+    if save_state(env, &st) {
+        crate::mole_items::request_local_save_soon();
+    }
     log!(
         "[ACTIVITY] 脚印兑换 cmd=1120 index={} 物品={}×{} 花费={} 剩余脚印={}",
         index,
