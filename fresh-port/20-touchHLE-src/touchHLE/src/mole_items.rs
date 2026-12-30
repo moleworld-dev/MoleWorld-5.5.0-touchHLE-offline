@@ -2036,6 +2036,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "GameManager" => sel == "startGame:",
         "Building" => sel == "onMiniGameFinished",
         "GameRoomState" => sel == "showOutXP",
+        "Farm" => sel == "showOutGoldXP:",
         "DailyQuest" => sel == "rewardXP:gold:",
         "VillageMenuLayer" => matches!(sel, "isDivineGoodsArrayEmpty" | "setDivineRewardsList:"),
         "DivineGame" => matches!(sel, "showRewardOnTheCrystal:" | "exitGame"),
@@ -2102,7 +2103,9 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         // 和小游戏结算一样，等回调跑完，在下一次主线程安全点一起存人物和地图。
         // 主村日常领奖只在 saveQuestResults 里存了地图。人物经验和豆也要随
         // 领奖进度保存，否则重开后任务已交却拿不到奖励。黄金岛仍由岛上路径保存。
-        "Building" | "GameRoomState" | "VillageMenuLayer" | "DailyQuest"
+        // 收菜先存日常任务进度，Farm.showOutGoldXP: 才发作物收入。
+        // 等这一轮结算收尾再存人物和地块，同轮的多次回调合并为一次请求。
+        "Building" | "GameRoomState" | "VillageMenuLayer" | "DailyQuest" | "Farm"
             if wants(class, sel) && sel != "setDivineRewardsList:" =>
         {
             if !env.options.network_access && !crate::mole_cheats::island_session_active() {
