@@ -2,7 +2,7 @@
 //! 所以按领取顺序另存原始奖品，直到确认写入对应存档或明确放弃。
 //! 人物和地图分别写盘。每次写盘前先记本次要消掉的奖品和目标文件的完整新内容。
 //! 若进程在两次原子替换之间退出，重启按文件实际内容裁决，不靠同款数量、余额或时间猜测。
-use super::{fnv1a, is_kind_of, process_ms, refuse_if_popup_open, scene_and_mode, shared};
+use super::{fnv1a, is_kind_of, process_ms, shared};
 use crate::fs::{Fs, FsError, GuestPath};
 use crate::mem::Ptr;
 use crate::objc::{id, nil, release};
@@ -321,27 +321,9 @@ pub(super) fn enter(env: &mut Environment) {
 
 pub(super) fn resume(env: &mut Environment) {
     env.divine.resume = Resume::At(process_ms() + 500);
-    if env.options.network_access
-        || crate::mole_cheats::island_session_active()
-        || scene_and_mode(env) != Some((1, 1))
-        || refuse_if_popup_open(env).is_err()
-    {
+    let Some(ui) = super::reward_ui(env) else {
         return;
-    }
-    let am = shared(env, "ActorManager", "Instance");
-    let gm = shared(env, "GameManager", "sharedManager");
-    if am == nil || gm == nil {
-        return;
-    }
-    let loading: u8 = msg![env; am m_isLoadMap];
-    let mode: i32 = msg![env; gm gameMode];
-    if loading != 0 || mode != 1 {
-        return;
-    }
-    let ui: id = msg![env; gm villageUILayer];
-    if !is_kind_of(env, ui, "VillageMenuLayer") {
-        return;
-    }
+    };
     let menu = shared(env, "EditMenuLayer", "sharedInstance");
     if menu == nil {
         return;
