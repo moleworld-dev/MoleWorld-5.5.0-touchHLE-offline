@@ -2037,6 +2037,7 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "Building" => sel == "onMiniGameFinished",
         "GameRoomState" => sel == "showOutXP",
         "Farm" => sel == "showOutGoldXP:",
+        "Quest" => sel == "rewardXP:potato:",
         "DailyQuest" => sel == "rewardXP:gold:",
         "VillageMenuLayer" => matches!(sel, "isDivineGoodsArrayEmpty" | "setDivineRewardsList:"),
         "DivineGame" => matches!(sel, "showRewardOnTheCrystal:" | "exitGame"),
@@ -2105,7 +2106,9 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         // 领奖进度保存，否则重开后任务已交却拿不到奖励。黄金岛仍由岛上路径保存。
         // 收菜先存日常任务进度，Farm.showOutGoldXP: 才发作物收入。
         // 等这一轮结算收尾再存人物和地块，同轮的多次回调合并为一次请求。
-        "Building" | "GameRoomState" | "VillageMenuLayer" | "DailyQuest" | "Farm"
+        // 主线任务确认领奖时，Quest.rewardXP:potato: 发放经验后没有立即存档。
+        // 等 postFinish 返回，再一起保存任务进度和人物，避免退出后重弹领奖框。
+        "Building" | "GameRoomState" | "VillageMenuLayer" | "DailyQuest" | "Farm" | "Quest"
             if wants(class, sel) && sel != "setDivineRewardsList:" =>
         {
             if !env.options.network_access && !crate::mole_cheats::island_session_active() {
