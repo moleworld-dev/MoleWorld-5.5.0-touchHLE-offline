@@ -737,22 +737,29 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
     // going to draw. Back up the old state while doing so, so it can be
     // restored later. The app's subsequent drawing will be messed up if we
     // don't restore it.
+    // 只对明确处于关闭状态的开关省去重复操作。若驱动未写回查询
+    // （例如不支持扩展），仍按原先的路径在绘制前后各关闭一次。
+    const UNKNOWN: GLboolean = GLboolean::MAX;
     let old_arrays = {
-        let mut old_arrays = [gles11::FALSE; gles1_on_gl2::ARRAYS.len()];
+        let mut old_arrays = [UNKNOWN; gles1_on_gl2::ARRAYS.len()];
         for (is_enabled, info) in old_arrays.iter_mut().zip(gles1_on_gl2::ARRAYS.iter()) {
             gles.GetBooleanv(info.name, is_enabled);
-            gles.DisableClientState(info.name);
+            if *is_enabled != gles11::FALSE {
+                gles.DisableClientState(info.name);
+            }
         }
         old_arrays
     };
     let old_capabilities = {
-        let mut old_capabilities = [gles11::FALSE; gles1_on_gl2::CAPABILITIES.len()];
+        let mut old_capabilities = [UNKNOWN; gles1_on_gl2::CAPABILITIES.len()];
         for (is_enabled, &name) in old_capabilities
             .iter_mut()
             .zip(gles1_on_gl2::CAPABILITIES.iter())
         {
             gles.GetBooleanv(name, is_enabled);
-            gles.Disable(name);
+            if *is_enabled != gles11::FALSE {
+                gles.Disable(name);
+            }
         }
         old_capabilities
     };
@@ -810,12 +817,13 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
         crate::mole_diag::dump_frame_again(gles, dumped);
     }
 
-    // Restore all the state saved before rendering
+    // 上屏、虚拟光标和叠加层只可能开启以下两种数组及两种能力。
+    // 原来已开启的逐个恢复，其余仅复位可能被改动的开关。
     for (&is_enabled, info) in old_arrays.iter().zip(gles1_on_gl2::ARRAYS.iter()) {
         match is_enabled {
             gles11::TRUE => gles.EnableClientState(info.name),
-            gles11::FALSE => gles.DisableClientState(info.name),
-            _ => unreachable!(),
+            gles11::FALSE if !matches!(info.name, gles11::VERTEX_ARRAY | gles11::TEXTURE_COORD_ARRAY) => {}
+            _ => gles.DisableClientState(info.name),
         }
     }
     for (&is_enabled, &name) in old_capabilities
@@ -824,8 +832,8 @@ unsafe fn present_renderbuffer(env: &mut Environment, layer_rotation: Matrix<2>)
     {
         match is_enabled {
             gles11::TRUE => gles.Enable(name),
-            gles11::FALSE => gles.Disable(name),
-            _ => unreachable!(),
+            gles11::FALSE if !matches!(name, gles11::TEXTURE_2D | gles11::BLEND) => {}
+            _ => gles.Disable(name),
         }
     }
     for mode in [gles11::MODELVIEW, gles11::PROJECTION, gles11::TEXTURE] {
