@@ -37,7 +37,7 @@
 //! 坏档先原样备份成 `.corrupt`(已存在加 `-<unix秒>`)再按默认值继续;备份失败则本会话不再覆盖原文件。
 //! [2026-09-16] F2-05 开发工具「时间旅行」偏移非 0 时只读写内存缓存、不落盘:重启回到现实,正式档不会被「未来日期」改写。
 //! [2026-09-16] X4-02 但补签、挖贝、刷新贝壳、脚印兑换、珍珠兑换的扣款与发物都由客户端本地完成、照常进主档,侧档不落盘就会在重启后
-//! 变成「扣了款、进度回滚」或「同一档位能再兑一次」。所以旅行期间在本地扣款之前拦下这些付费入口(见 block_paid_action_in_time_travel),
+//! 变成「扣了款、进度回滚」或「同一档位能再兑一次」。所以旅行期间在本地扣款之前拦下这些付费入口(见 block_activity_payment),
 //! 免费踩格、看翻月不拦。
 //!
 //! # 限时折扣 1049([补完 2026-09-15] F2-2)
@@ -65,6 +65,7 @@
 //! 修改器「强制 VIP」开着时跳过成就判定那一步(只刷新 HUD 与贝壳树)。见 vip_info_poll。
 
 pub(crate) mod haiwang;
+pub(crate) mod settlement;
 
 use crate::frameworks::foundation::ns_string;
 use crate::fs::GuestPath;
@@ -641,10 +642,10 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
         | ("SealExchangeLayer", "onChooseConfirm")
         | ("SeabedSeekingTreasureMainLayer", "onSureRefreshClick")
         | ("SeabedSeekingTreasureMainLayer", "onExchangeRewardClick:") => {
-            if !time_travel_active() {
+            if !time_travel_active() && !previous_trade_waiting(env) {
                 return None;
             }
-            // 确认框回调(onChooseUseVipGold / onChooseConfirm / onSureRefreshClick)只记日志不弹框,原因见 block_paid_action_in_time_travel。
+            // 确认框回调(onChooseUseVipGold / onChooseConfirm / onSureRefreshClick)只记日志不弹框,原因见 block_activity_payment。
             let (what, show_box) = match sel {
                 "onButtonPatchSign:" => ("补签", true),
                 "onChooseUseVipGold" => ("贝壳补签确认", false),
@@ -653,7 +654,7 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
                 "onSureRefreshClick" => ("刷新贝壳确认", false),
                 _ => ("珍珠兑换", true),
             };
-            block_paid_action_in_time_travel(env, what, show_box);
+            block_activity_payment(env, what, show_box);
             env.cpu.regs_mut()[0] = 0;
             Some(true)
         }
@@ -666,7 +667,7 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
             // - 7 转发 onExchangeRewardClick::由上面那条臂拦;tag>4 时原版不取贝壳也不扣费。
             // tag 是 -[CCNode tag]@0x2d466c 的平凡 ivar 读(CCMenuItemSpriteIndependent 只覆写了 selected/unselected/dealloc),
             // 直接读 ivar 不发消息;sender 为 nil 时原版 [nil tag]=0 走挖第 1 个贝壳,这里同样按 0 算。放行路径寄存器未动。
-            if !time_travel_active() {
+            if !time_travel_active() && !previous_trade_waiting(env) {
                 return None;
             }
             let sender: id = Ptr::from_bits(env.cpu.regs()[2]);
@@ -676,7 +677,7 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
                 6 => "刷新贝壳",
                 _ => return None,
             };
-            block_paid_action_in_time_travel(env, what, true);
+            block_activity_payment(env, what, true);
             env.cpu.regs_mut()[0] = 0;
             Some(true)
         }
@@ -1628,7 +1629,19 @@ const TIME_TRAVEL_PAID_BLOCKED_MSG: &str = "时间旅行中，补签、挖贝壳
 /// show_box=false 用于 MessageBox 按钮回调:原版 onSureRefreshClick 在回调里发现贝壳不足时也不当场弹框,而是置 isNoMuchVipGold
 /// 再 scheduleUpdate,延到 update: 里弹(0x2c24d2/0x2c24d6)。可见在回调栈里再弹框不可靠,所以只记日志;入口已拦,正常走不到回调。
 /// 只在菜单/按钮回调里调用(不在 drawScene/mainLoop 帧栈上);会改写 r0-r3,调用方吞掉调用并自写 r0。
-fn block_paid_action_in_time_travel(env: &mut Environment, what: &str, show_box: bool) {
+fn previous_trade_waiting(env: &Environment) -> bool {
+    env.settlement.current().is_some()
+        || matches!(env.haiwang, haiwang::Journal::Confirmed(_) | haiwang::Journal::Cleanup(_))
+}
+
+// 上一笔写盘未完成时，不能让原版在同一个人物档或地图里混入下一笔扣款。
+// 此处在原版扣款前，规则、退出等按钮不受影响。
+fn block_activity_payment(env: &mut Environment, what: &str, show_box: bool) {
+    if !time_travel_active() {
+        log!("[活动结算] 上一笔未写完，暂缓{}并重试保存", what);
+        crate::mole_items::request_local_save_soon();
+        return;
+    }
     log!(
         "[ACTIVITY] 时间旅行中(偏移 {} 秒):拦下「{}」——活动侧档此时只写内存,客户端本地扣款/发物却照常进主档,放行会在重启后变成扣了款、进度回滚或同一档位可再兑",
         crate::libc::time::time_offset_secs(),
@@ -1671,6 +1684,9 @@ fn load_state(env: &mut Environment) -> ActState {
 }
 
 fn load_state_from_disk(env: &mut Environment) -> ActState {
+    if let Some(state) = env.settlement.current() {
+        return state.clone();
+    }
     let path = state_path(env);
     if path == nil {
         return ActState::default();
@@ -1732,6 +1748,15 @@ fn backup_corrupt_state(env: &mut Environment, path: id, bytes: &[u8], why: &str
     }
 }
 
+fn settle_with(env: &mut Environment, st: &ActState, account: settlement::Account) {
+    if time_travel_active() || ACT_SAVE_BLOCKED.load(O) {
+        save_state(env, st);
+        return;
+    }
+    env.settlement.stage(account, st);
+    crate::mole_items::request_local_save_soon();
+}
+
 fn save_state(env: &mut Environment, st: &ActState) -> bool {
     // [2026-09-16] F2-05 时间旅行中只写内存缓存。
     if time_travel_active() {
@@ -1747,6 +1772,9 @@ fn save_state(env: &mut Environment, st: &ActState) -> bool {
                 STATE_FILE
             );
         }
+        return false;
+    }
+    if env.settlement.update(st) || env.settlement.compact(&mut env.fs).is_err() {
         return false;
     }
     let path = state_path(env);
@@ -2308,8 +2336,10 @@ fn sign_day(env: &mut Environment, day: u32, is_patch: bool) {
         st.sign_patch = st.sign_patch.saturating_add(1);
     }
     // 付费补签的扣款由原版先在人物数据里完成。免费签到只改活动档。
-    if save_state(env, &st) && is_patch {
-        crate::mole_items::request_local_save_soon();
+    if is_patch {
+        settle_with(env, &st, settlement::Account::Player);
+    } else {
+        save_state(env, &st);
     }
     log!(
         "[ACTIVITY] 签到记账 cmd=1116 day={} patch={} 脚印={} 本月补签={}",
@@ -2402,11 +2432,8 @@ fn sign_exchange_confirm(env: &mut Environment, index: u32) {
     }
     st.sign_foot = st.sign_foot.saturating_sub(cost);
     st.exch_mask |= bit;
-    // 原版已把晶玉加到主村。扣掉脚印后，本次回调返回就保存主村，
-    // 不能让重开时只留下已兑标记。重复确认不会走到这里。
-    if save_state(env, &st) {
-        crate::mole_items::request_local_save_soon();
-    }
+    // 脚印和已兑标记随原版晶玉所在的地图一并提交。
+    settle_with(env, &st, settlement::Account::Map);
     log!(
         "[ACTIVITY] 脚印兑换 cmd=1120 index={} 物品={}×{} 花费={} 剩余脚印={}",
         index,
@@ -2560,15 +2587,16 @@ fn seabed_dig(env: &mut Environment, nm: id, pos: u32, shell_type: u32) {
             log!("[海王贝] 未读到原版奖品，不另行抽取");
         }
     }
-    // 只有冷却和奖品都已写入时，才让后续地图写盘受待领记录保护。
-    // 活动存档本身不可写时，不能让缺失的待领记录阻塞整座村庄的保存。
-    let saved = save_state(env, &st);
-    // 豆贝先由原版扣豆，晶玉贝先扣晶玉。珍珠和冷却此时已经写入活动档，
-    // 等本次点击回调结束就保存人物与地图，避免退出后只留下珍珠。
-    if saved && matches!(shell_type, 1..=3) {
-        crate::mole_items::request_local_save_soon();
-    }
-    if saved && shell_type == 4 {
+    // 普通贝扣款在人物档，晶玉扣料在地图。海王贝仍由原来的待领记录处理，
+    // 仅在活动档确实保存后启用待领保护，以免阻塞整座村庄的保存。
+    let account = match shell_type {
+        1 => Some(settlement::Account::Player),
+        2 | 3 => Some(settlement::Account::Map),
+        _ => None,
+    };
+    if let Some(account) = account {
+        settle_with(env, &st, account);
+    } else if save_state(env, &st) && shell_type == 4 {
         if let Some(gift) = &st.haiwang {
             env.haiwang = haiwang::Journal::Holding(gift.object);
         }
@@ -2602,11 +2630,8 @@ fn seabed_exchange(env: &mut Environment, nm: id, cost: u32) {
         );
     }
     st.pearl = st.pearl.saturating_sub(cost);
-    // 只有勾选放置才会到这里。先等原版完成摆放，再由主线程保存地图，
-    // 以免重开时只留下珍珠扣款。预览和取消不触发。
-    if save_state(env, &st) {
-        crate::mole_items::request_local_save_soon();
-    }
+    // 只有勾选放置才会到这里。以这次实际保存的地图为扣款依据。
+    settle_with(env, &st, settlement::Account::Map);
     log!(
         "[ACTIVITY] 海底寻宝兑换 cmd=1221 花费珍珠={} 剩余={}",
         cost,
@@ -3904,7 +3929,7 @@ fn online_reward_board_would_be_empty(env: &mut Environment, otm: id) -> bool {
 /// [2026-09-24 第四轮 K6 N-D4-1] 弹游戏自带的离线提示:文案 [[NSBundle mainBundle] localizedStringForKey:@"ACTION_CENTER_NETWARNING" value:@"" table:nil]
 /// (「该功能需要联网才能使用哦!」,原版 -[UserInfoLayer onButtonActionFunctionsSelected:] 0x5a55a 等 37 处同一文案),
 /// 框 `[[MessageBox sharedInstance] showWithTarget:nil selector:0 title:nil message:msg type:6 vipgold:0]`(type 6 只有「确定」,关框无回调)。
-/// mole_cheats 的 game_localized_string / show_game_message_box 是私有的,这里照抄同一调用序列(本文件 block_paid_action_in_time_travel 同理):
+/// mole_cheats 的 game_localized_string / show_game_message_box 是私有的,这里照抄同一调用序列(本文件 block_activity_payment 同理):
 /// 签名 v32@0:4@8:12@16@20i24i28,宿主 msg_send 只实现到「接收者+选择子+5 个参数」,type(低 32 位)与 vipgold(高 32 位,恒 0)
 /// 合成一个 u64 落到 sp+8/sp+0xc,与分开传逐字节相同。返回是否真的发出了弹框消息。只在按钮回调栈上调用,会改写 r0-r3。
 fn show_offline_net_warning_box(env: &mut Environment) -> bool {
