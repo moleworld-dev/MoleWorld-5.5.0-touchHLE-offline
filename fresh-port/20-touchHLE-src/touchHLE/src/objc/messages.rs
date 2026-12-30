@@ -187,6 +187,8 @@ struct CachedMessage {
     imp: IMP,
     /// 钩子永远不会碰这条消息。
     never_hooked: bool,
+    /// 只有可能参与宽屏换算的选择子才需要逐次检查调用位置和对象。
+    ui43_candidate: bool,
     /// 不必再查 `+initialize`:接收者是实例,或者是已经初始化完的类。
     initialized: bool,
     /// `-[AnimPlayer render]`:画面没变时不重画,见 [crate::mole_anim]。
@@ -246,6 +248,7 @@ fn remember_message(
         CachedMessage {
             imp: imp.by_ref(),
             never_hooked,
+            ui43_candidate: crate::mole_cheats::ui43_may_intercept(sel_str),
             initialized,
             anim_render,
         },
@@ -268,9 +271,10 @@ fn check_cached_message(
 ) {
     let class_name = env.objc.get_class_name(orig_class);
     let sel_str = selector.as_str(&env.mem);
-    let missed_hook = cached.never_hooked
-        && (crate::mole_cheats::intercept_wants(class_name, sel_str)
-            || has_inline_hook(class_name, sel_str));
+    let missed_hook = (!cached.ui43_candidate && crate::mole_cheats::ui43_may_intercept(sel_str))
+        || (cached.never_hooked
+            && (crate::mole_cheats::intercept_wants(class_name, sel_str)
+                || has_inline_hook(class_name, sel_str)));
     let mut class = orig_class;
     if is_super {
         class = env.objc.get_superclass(class);
@@ -615,7 +619,11 @@ fn objc_msgSend_inner(
         let class_name = env.objc.get_class_name(orig_class).to_string();
         crate::mole_framecheck::host_message(env, receiver, orig_class, &class_name, selector);
     }
-    if cheats_on && crate::mole_cheats::intercept_fast(env, selector, message_type_info.is_some()) {
+    // 首次派发仍走完整判断。此处只排除无关选择子，不能缓存坐标、调用位置或登记状态。
+    if cheats_on
+        && cached.as_ref().is_none_or(|c| c.ui43_candidate)
+        && crate::mole_cheats::intercept_fast(env, selector, message_type_info.is_some())
+    {
         return;
     }
     // 缓存里记着「永远不会被拦」的消息,下面的跟踪、钩子和特例整段跳过。

@@ -9876,51 +9876,59 @@ fn ui43_point_arg(env: &Environment, regs: &[u32; 16]) -> CGPoint {
     CGPoint { x: f32::from_bits(regs[3]), y }
 }
 
-/// [MoleWorld 宽屏适配·热路径] 虚拟世界换算用到的全部选择子的 SEL 指针(只解析一次,零分配)。
-#[derive(Clone, Copy)]
-struct Ui43FastSels {
-    pos: u32,
-    set_pos: u32,
-    dealloc: u32,
-    frame: u32,
-    set_frame: u32,
-    loc_in_view: u32,
-    prev_loc_in_view: u32,
-    to_world: u32,
-    to_world_ar: u32,
-    to_node: u32,
-    to_node_ar: u32,
-    to_ui: u32,
-    move_to: u32,
-}
-fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
-    thread_local! {
-        static SELS: std::cell::OnceCell<Ui43FastSels> = const { std::cell::OnceCell::new() };
-    }
-    SELS.with(|c| {
-        *c.get_or_init(|| {
-            let mut r = |n: &str| {
-                env.objc
-                    .register_host_selector(n.to_string(), &mut env.mem)
-                    .to_bits()
-            };
-            Ui43FastSels {
-                pos: r("position"),
-                set_pos: r("setPosition:"),
-                dealloc: r("dealloc"),
-                frame: r("frame"),
-                set_frame: r("setFrame:"),
-                loc_in_view: r("locationInView:"),
-                prev_loc_in_view: r("previousLocationInView:"),
-                to_world: r("convertToWorldSpace:"),
-                to_world_ar: r("convertToWorldSpaceAR:"),
-                to_node: r("convertToNodeSpace:"),
-                to_node_ar: r("convertToNodeSpaceAR:"),
-                to_ui: r("convertToUI:"),
-                move_to: r("actionWithDuration:position:"),
+// 生成派发缓存的筛选条件和实际换算使用的选择子表。两者共用一份名单，
+// 包含对象释放、钓鱼与左左右右的特殊调用，不能根据当前是否已登记根层来缓存。
+macro_rules! ui43_selectors {
+    ($($field:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        struct Ui43FastSels {
+            $($field: u32,)+
+        }
+
+        pub(crate) fn ui43_may_intercept(name: &str) -> bool {
+            matches!(name, $($name)|+)
+        }
+
+        fn ui43_fast_sels(env: &mut Environment) -> Ui43FastSels {
+            thread_local! {
+                static SELS: std::cell::OnceCell<Ui43FastSels> = const { std::cell::OnceCell::new() };
             }
-        })
-    })
+            SELS.with(|c| *c.get_or_init(|| Ui43FastSels {
+                $($field: env.objc.register_host_selector($name.to_string(), &mut env.mem).to_bits(),)+
+            }))
+        }
+    };
+}
+
+ui43_selectors! {
+    pos => "position",
+    set_pos => "setPosition:",
+    dealloc => "dealloc",
+    frame => "frame",
+    set_frame => "setFrame:",
+    loc_in_view => "locationInView:",
+    prev_loc_in_view => "previousLocationInView:",
+    to_world => "convertToWorldSpace:",
+    to_world_ar => "convertToWorldSpaceAR:",
+    to_node => "convertToNodeSpace:",
+    to_node_ar => "convertToNodeSpaceAR:",
+    to_ui => "convertToUI:",
+    move_to => "actionWithDuration:position:",
+}
+
+#[test]
+fn ui43_selector_filter() {
+    for name in [
+        "position", "setPosition:", "dealloc", "frame", "setFrame:",
+        "locationInView:", "previousLocationInView:", "convertToWorldSpace:",
+        "convertToWorldSpaceAR:", "convertToNodeSpace:", "convertToNodeSpaceAR:",
+        "convertToUI:", "actionWithDuration:position:",
+    ] {
+        assert!(ui43_may_intercept(name), "{}", name);
+    }
+    for name in ["draw", "visit", "release", "setPosition", "position:"] {
+        assert!(!ui43_may_intercept(name), "{}", name);
+    }
 }
 
 /// [MoleWorld 宽屏适配·热路径] 虚拟世界换算的 SEL 指针快判定,在 [intercept_wants] 粗筛(取类名/选择子串)之前调用。
