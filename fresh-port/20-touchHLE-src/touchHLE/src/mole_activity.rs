@@ -2545,6 +2545,11 @@ fn seabed_dig(env: &mut Environment, nm: id, pos: u32, shell_type: u32) {
     // 只有冷却和奖品都已写入时，才让后续地图写盘受待领记录保护。
     // 活动存档本身不可写时，不能让缺失的待领记录阻塞整座村庄的保存。
     let saved = save_state(env, &st);
+    // 豆贝先由原版扣豆，晶玉贝先扣晶玉。珍珠和冷却此时已经写入活动档，
+    // 等本次点击回调结束就保存人物与地图，避免退出后只留下珍珠。
+    if saved && matches!(shell_type, 1..=3) {
+        crate::mole_items::request_local_save_soon();
+    }
     if saved && shell_type == 4 {
         if let Some(gift) = &st.haiwang {
             env.haiwang = haiwang::Journal::Holding(gift.object);
