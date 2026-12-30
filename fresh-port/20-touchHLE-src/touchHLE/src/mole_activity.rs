@@ -2296,7 +2296,10 @@ fn sign_day(env: &mut Environment, day: u32, is_patch: bool) {
     if is_patch {
         st.sign_patch = st.sign_patch.saturating_add(1);
     }
-    save_state(env, &st);
+    // 付费补签的扣款由原版先在人物数据里完成。免费签到只改活动档。
+    if save_state(env, &st) && is_patch {
+        crate::mole_items::request_local_save_soon();
+    }
     log!(
         "[ACTIVITY] 签到记账 cmd=1116 day={} patch={} 脚印={} 本月补签={}",
         day,
@@ -2388,7 +2391,11 @@ fn sign_exchange_confirm(env: &mut Environment, index: u32) {
     }
     st.sign_foot = st.sign_foot.saturating_sub(cost);
     st.exch_mask |= bit;
-    save_state(env, &st);
+    // 原版已把晶玉加到主村。扣掉脚印后，本次回调返回就保存主村，
+    // 不能让重开时只留下已兑标记。重复确认不会走到这里。
+    if save_state(env, &st) {
+        crate::mole_items::request_local_save_soon();
+    }
     log!(
         "[ACTIVITY] 脚印兑换 cmd=1120 index={} 物品={}×{} 花费={} 剩余脚印={}",
         index,
@@ -2584,7 +2591,11 @@ fn seabed_exchange(env: &mut Environment, nm: id, cost: u32) {
         );
     }
     st.pearl = st.pearl.saturating_sub(cost);
-    save_state(env, &st);
+    // 只有勾选放置才会到这里。先等原版完成摆放，再由主线程保存地图，
+    // 以免重开时只留下珍珠扣款。预览和取消不触发。
+    if save_state(env, &st) {
+        crate::mole_items::request_local_save_soon();
+    }
     log!(
         "[ACTIVITY] 海底寻宝兑换 cmd=1221 花费珍珠={} 剩余={}",
         cost,
