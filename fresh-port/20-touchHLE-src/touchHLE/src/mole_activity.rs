@@ -2588,7 +2588,11 @@ fn seabed_exchange(env: &mut Environment, nm: id, cost: u32) {
         );
     }
     st.pearl = st.pearl.saturating_sub(cost);
-    save_state(env, &st);
+    // 只有勾选放置才会到这里。先等原版完成摆放，再由主线程保存地图，
+    // 以免重开时只留下珍珠扣款。预览和取消不触发。
+    if save_state(env, &st) {
+        crate::mole_items::request_local_save_soon();
+    }
     log!(
         "[ACTIVITY] 海底寻宝兑换 cmd=1221 花费珍珠={} 剩余={}",
         cost,
