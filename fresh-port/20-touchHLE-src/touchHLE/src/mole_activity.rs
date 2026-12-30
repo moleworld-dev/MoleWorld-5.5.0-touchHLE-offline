@@ -245,6 +245,9 @@ const SLOT_ACL_HIDE_ACTIVITY: u32 = 0xb08074;
 const SLOT_CCNODE_VISIBLE: u32 = 0xb06ed4;
 const SLOT_CCNODE_TAG: u32 = 0xb06ed8;
 
+/// FireworkLayer.showFireWork，原版通过夜色检查后才置为 1。
+const SLOT_FIREWORK_PLAYING: u32 = 0xb086d0;
+
 // [补完 2026-09-15] F2-2 限时折扣选品用到的 ivar 槽。re.py 核对取值方法均为平凡 ivar 读:-[GameData storeBuildingsArray]@0x8c0b8 /
 // storeDecorationsArray@0x8c0c8、-[ObjectData objectId]@0x8dd30 / type@0x8dd80 / cost_gold@0x8dde0 / cost_vip_gold@0x8de00 /
 // limit_count@0x8df40 / shop_type@0x8e0a0 / vip_level@0x8e1e4。偏移运行时从槽里现读。
@@ -374,8 +377,6 @@ pub fn wants(class: &str, sel: &str) -> bool {
         "VillageMenuLayer" => sel == "activityGiftNum",
         "EditMenuLayer" => sel == "onCancelActivityGift",
         "GameData" => matches!(sel, "isHighPriceRecycleTime" | "hasFireworkGift" | "setHasGetGiftData:"),
-        // [2026-09-16] A1-01 春节烟花真正开播时才记当天额度
-        "FireworkLayer" => sel == "showFireWorkFullScreen",
         // [2026-09-24 第四轮 K6 N-D4-1] 岛上 VIP 在线奖励:离线时奖励表为空就不开空奖励板,改弹原版离线提示。
         //   OnlineTimeManager 不在 mole_cheats 的 CLASSES 里,靠这里 OR 进 intercept_wants,release 下才不会静默失效。
         "OnlineTimeManager" => sel == "showRewardLayer",
@@ -874,25 +875,6 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
             env.cpu.regs_mut()[0] = 0;
             Some(true)
         }
-        // ── [2026-09-16] A1-01 春节烟花:真开播才记当天额度 ──
-        ("FireworkLayer", "showFireWorkFullScreen") => {
-            // -[FireworkLayer showFireWorkFullScreen]@0x3e3198 全二进制只有 -[GameManager onCommandReceived:] 的 1112 臂(0x23ee2)调用,
-            // 离线只可能来自回环喂进去的 1112。以前在 1112 入队前就写 firework_day,场景没就绪、烟花没放出来也白扣一天;改到这里记。
-            // save_state 要发 dataWithBytes:length: / writeToFile:atomically:,放行真方法前恢复 r0-r3。
-            let saved = save_regs(env);
-            let today = local_date(env);
-            let mut st = load_state(env);
-            if st.firework_day != today.ymd() {
-                st.firework_day = today.ymd();
-                save_state(env, &st);
-            }
-            log!(
-                "[ACTIVITY] 春节烟花开播 showFireWorkFullScreen:记下今天({})已放过",
-                today.ymd()
-            );
-            restore_regs(env, saved);
-            None
-        }
         _ => None,
     }
 }
@@ -1116,7 +1098,20 @@ fn run_loopback(env: &mut Environment, nm: id) {
         write_ivar_u32(env, nm, SLOT_NM_DELEGATE_GAMEDATA, 0);
     }
     if fed_firework {
-        // 解析链已同步跑完 onCommandReceived:;真开播时 showFireWorkFullScreen 钩子已记下今天。
+        // showFireWorkFullScreen 在夜色关闭或白天会直接返回。原程序在
+        // 0x3e327a 才设置播放标志。等解析结束后重新取当前层，不跨回调持有对象。
+        let layer = firework_layer(env);
+        if read_ivar_u8(env, layer, SLOT_FIREWORK_PLAYING) == Some(1) {
+            let today = local_date(env).ymd();
+            let mut st = load_state_from_disk(env);
+            if st.firework_day != today {
+                st.firework_day = today;
+                save_state(env, &st);
+                log!("[ACTIVITY] 春节烟花开播，记录日期 {}", today);
+            }
+        } else {
+            log!("[ACTIVITY] 原程序未播放春节烟花，保留本日机会");
+        }
         FIREWORK_IN_FLIGHT.store(false, O);
     }
 }
@@ -1153,7 +1148,7 @@ fn feed_or_defer_firework(
         firework_slot_put(Some((pkt, tries, not_before)));
         return false;
     }
-    if firework_scene_ready(env) {
+    if firework_layer(env) != nil {
         log!(
             "[ACTIVITY] 春节烟花 cmd=1112:村庄场景已挂好 FireworkLayer(第 {} 次检查),喂包",
             tries + 1
@@ -1215,28 +1210,32 @@ fn firework_retry_due() -> bool {
 /// [2026-09-16] A1-01 与 -[GameManager onCommandReceived:] 1112 臂同一判据:[[SceneMannager sharedManager] curSceneId]==1,
 /// 且 [[[CCDirector sharedDirector] runningScene] getChildByTag:1] 存在并且是 FireworkLayer(宿主侧沿 isa 链判,等价 isKindOfClass:;
 /// InGameScene init 在 0x18722/0x18736 以 tag 1 挂 FireworkLayer)。加载阶段 tag 1 子节点可能是别的层,不能只判非空。
-fn firework_scene_ready(env: &mut Environment) -> bool {
+fn firework_layer(env: &mut Environment) -> id {
     let sm = singleton(env, "SceneMannager", "sharedManager");
     if sm == nil {
-        return false;
+        return nil;
     }
     let cur_sel = sel_named(env, "curSceneId");
     let cur: i32 = msg_send(env, (sm, cur_sel));
     if cur != 1 {
-        return false;
+        return nil;
     }
     let director = singleton(env, "CCDirector", "sharedDirector");
     if director == nil {
-        return false;
+        return nil;
     }
     let rs_sel = sel_named(env, "runningScene");
     let scene: id = msg_send(env, (director, rs_sel));
     if scene == nil {
-        return false;
+        return nil;
     }
     let gct = sel_named(env, "getChildByTag:");
     let child: id = msg_send(env, (scene, gct, 1i32));
-    crate::mole_items::is_kind_of(env, child, "FireworkLayer")
+    if crate::mole_items::is_kind_of(env, child, "FireworkLayer") {
+        child
+    } else {
+        nil
+    }
 }
 
 // ─────────────────────────────── 时间与节日 ───────────────────────────────
@@ -2053,7 +2052,7 @@ fn answer_request(env: &mut Environment, nm: id, cmd: u32, req: &[u8]) {
                 return;
             }
             // [2026-09-16] A1-01 不再在这里写 firework_day:回包要等村庄场景挂好 FireworkLayer 才喂(feed_or_defer_firework),
-            //   真开播时由 (FireworkLayer, showFireWorkFullScreen) 钩子记账;没放出来就不扣当天额度。
+            //   解析后核实原版播放标志再记账，没放出来就不扣当天额度。
             // parseFireworkFlag@0x1c2258 只读 1 字节,同时写 showFirework 与 hasFireworkGift。
             enqueue_reply(env, nm, cmd, vec![1u8]);
         }
