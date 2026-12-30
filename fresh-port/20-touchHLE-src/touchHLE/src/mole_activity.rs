@@ -542,8 +542,14 @@ pub fn intercept(env: &mut Environment, class: &str, sel: &str) -> Option<bool> 
                 log!("[ACTIVITY] 时间旅行中:珍珠兑换放置确认的网络门不放行 → 原版「需要联网才能领取奖励哦!」并删掉刚放下的奖励(不发 1221、不扣珍珠)");
                 return None;
             }
+            let level_reward = lr_is(env, SITE_ACTION_LEVEL_REACHABLE);
+            if level_reward {
+                // 冲级礼包先随贝壳保存人物，之后才发晶玉、标记已领。
+                // 等 takeLevelReward: 返回再保存地图，避免重开后漏发晶玉且还能重复领。
+                crate::mole_items::request_local_save_soon();
+            }
             if lr_is(env, SITE_UIL_REACHABLE)
-                || lr_is(env, SITE_ACTION_LEVEL_REACHABLE)
+                || level_reward
                 || lr_is(env, SITE_BULLETIN_REACHABLE)
                 || lr_is(env, SITE_SIGN_SHOW_REACHABLE)
                 || lr_is(env, SITE_SEAL_INIT_REACHABLE)
