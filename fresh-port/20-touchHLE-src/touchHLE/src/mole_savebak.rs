@@ -248,6 +248,7 @@ pub fn startup_check(env: &mut Environment) {
     for name in [USERINFO, MAP] {
         check_one(&docs, &dir, name);
     }
+    env.settlement.recover(&mut env.fs);
 }
 
 fn check_one(docs: &Path, dir: &Path, name: &str) {

@@ -226,8 +226,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     let result = if !env.options.network_access
         && (file.ends_with("/map.dat") || file.ends_with("/userinfo.dat"))
     {
-        env.haiwang.write_map(&mut env.fs, &file, slice, |fs| {
-            env.divine.write_save(fs, &file, slice, use_aux_file)
+        env.settlement.write(&mut env.fs, &file, slice, |fs| {
+            env.haiwang.write_map(fs, &file, slice, |fs| {
+                env.divine.write_save(fs, &file, slice, use_aux_file)
+            })
         })
     } else if use_aux_file {
         env.fs.write_atomic(GuestPath::new(&file), slice)
